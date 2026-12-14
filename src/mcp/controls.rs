@@ -16,6 +16,76 @@ fn process_seconds() -> Option<f64> {
     Some(time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9)
 }
 
+// Classify only client-reported names. Never infer the underlying model.
+pub(super) fn platform_label(client: &str) -> &'static str {
+    let n = client.to_ascii_lowercase();
+    if n.contains("claude-code") || n.contains("claude code") { "Claude Code" }
+    else if n.contains("codex") { "Codex" }
+    else if n.contains("chatgpt") || n.contains("openai") { "ChatGPT / OpenAI" }
+    else if n.contains("claude") || n.contains("anthropic") { "Claude" }
+    else if n.contains("antigravity") { "Antigravity" }
+    else if n.contains("gemini") { "Gemini" }
+    else if n.contains("cursor") { "Cursor" }
+    else if n.contains("windsurf") { "Windsurf" }
+    else if n.contains("copilot") { "GitHub Copilot" }
+    else if n.contains("opencode") { "OpenCode" }
+    else if n.contains("cline") { "Cline" }
+    else { "Unknown platform" }
+}
+
+pub(super) fn action_label(tool: &str) -> &'static str {
+    match tool {
+        "save_place" => "Save place",
+        "save_to_roblox" | "publish_to_roblox" => "Save / publish to Roblox",
+        "run_luau" => "Run Luau",
+        "set_source" => "Edit script",
+        "get_source" => "Read script",
+        "set_selection" => "Select objects",
+        "set_part_position" => "Move part",
+        "set_part_orientation" => "Rotate part",
+        "set_part_size" => "Resize part",
+        "create_instance" => "Create instance",
+        "clone_instance" => "Clone instance",
+        "delete_instances" => "Delete instances",
+        "set_properties" => "Edit properties",
+        "get_tree" => "Inspect hierarchy",
+        "get_properties" => "Read properties",
+        "upload_asset" => "Upload asset",
+        "set_camera" => "Move camera",
+        _ if tool.starts_with("get_") => "Read editor data",
+        _ => "MCP operation",
+    }
+}
+
+pub(super) fn operation_target(args: &serde_json::Value) -> String {
+    let mut target = ["path", "file", "parent", "project", "name"]
+        .iter().find_map(|key| args.get(*key).and_then(|v| v.as_str()))
+        .unwrap_or("").to_owned();
+    // Keep the summary bounded and single-line. Never display script bodies or credentials here.
+    target = target.replace(['\n', '\r', '\t'], " ");
+    super::clip_text(&mut target, 160);
+    target
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    #[test]
+    fn labels_distinguish_known_clients_from_unknown_models() {
+        assert_eq!(platform_label("claude-code 2.0 · abc123"), "Claude Code");
+        assert_eq!(platform_label("Codex"), "Codex");
+        assert_eq!(platform_label("generic MCP client"), "Unknown platform");
+        assert_eq!(action_label("save_place"), "Save place");
+        assert_eq!(action_label("run_luau"), "Run Luau");
+    }
+    #[test]
+    fn target_summary_excludes_source_and_tokens() {
+        let args = serde_json::json!({"path":"Workspace.Door","source":"secret","token":"secret"});
+        assert_eq!(operation_target(&args), "Workspace.Door");
+        assert_eq!(operation_target(&serde_json::json!({"source":"secret"})), "");
+    }
+}
+
 impl Editor {
     #[cfg(target_os = "android")]
     pub(super) fn android_controls(&mut self, ui: &mut egui::Ui, changed: &mut bool) {
@@ -97,13 +167,30 @@ impl Editor {
     }
 
     pub(super) fn control_center(&mut self, ui: &mut egui::Ui) {
-        ui.strong("AI Control Center");
         self.metrics(ui);
-        ui.horizontal_wrapped(|ui| {
-            for c in self.mcp.clients() {
-                ui.colored_label(color(&c.name), c.name);
-            }
-        });
+        ui.strong("Connected sessions");
+        let clients = self.mcp.clients();
+        if clients.is_empty() { ui.small("No recent MCP clients."); }
+        for client in clients.iter().take(16) {
+            let active = self.mcp.activity.iter().find(|a| a.client == client.name && a.ok.is_none());
+            let last = self.mcp.activity.iter().find(|a| a.client == client.name);
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(color(&client.name), &client.name);
+                    ui.small(platform_label(&client.name));
+                });
+                if let Some(a) = active {
+                    let state = if a.executed { "Running" } else if a.approval.is_some() { "Waiting approval" } else { "Queued" };
+                    ui.label(format!("{state} · {} · {:.1}s", action_label(&a.tool), a.started.elapsed().as_secs_f32()));
+                    ui.small(&a.tool);
+                    if !a.target.is_empty() { ui.small(&a.target); }
+                } else if let Some(a) = last {
+                    ui.small(format!("Idle · last: {} ({})", action_label(&a.tool), if a.ok == Some(true) { "OK" } else { "Failed" }));
+                } else { ui.small("Idle · no recorded calls"); }
+            });
+        }
+        if clients.len() > 16 { ui.small(format!("+{} more recent clients", clients.len() - 16)); }
+        ui.small("Names are reported by clients; exact AI model may not be available.");
         ui.horizontal_wrapped(|ui| {
             let rt = &self.mcp.runtime;
             ui.label(format!(
@@ -192,8 +279,9 @@ impl Editor {
             };
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(color(&a.client), &a.client);
-                ui.label(&a.tool);
+                ui.label(action_label(&a.tool));
                 ui.small(format!("{state} · {:.1}s", a.started.elapsed().as_secs_f32()));
+                if !a.target.is_empty() { ui.small(&a.target); }
             });
         }
         if shown == 0 {

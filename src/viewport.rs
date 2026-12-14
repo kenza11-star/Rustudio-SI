@@ -2415,7 +2415,11 @@ impl Editor {
         let joy_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("edit_fly_joystick_area"));
         let alt_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("edit_fly_altitude_area"));
         let mobile_ui_on = rustudio_core::rustudio_settings::mobile_ui();
+        let mcp_overlay = if self.mcp.panel_open {
+            ctx.memory(|m| m.area_rect(egui::Id::new("mcp_panel")))
+        } else { None };
         let is_viewport_layer = |ed: &Editor, p: Pos2| -> bool {
+            if mcp_overlay.is_some_and(|r| r.contains(p)) { return false; }
             if modal_open && !immersive {
                 return false;
             }
@@ -3136,6 +3140,7 @@ impl Editor {
                     egui::TouchPhase::Start => {
                         let pad_busy = self.mobile_ui.joystick_active || self.mobile_ui.altitude_touch.is_some();
                         if !rect.contains(pos)
+                            || mcp_overlay.is_some_and(|r| r.contains(pos))
                             || self.plugin_ui.core_gui_at(pos)
                             || self.plugin_ui.core_adornment_at(pos, 14.0)
                             || self.gui_gizmo_wants_pointer(rect, pos)

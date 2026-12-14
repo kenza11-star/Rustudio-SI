@@ -1033,6 +1033,10 @@ impl Editor {
     /// Frame tick: syncs Roblox account session with the Assistant worker,
     /// drains streamed events (Roblox + BYOK), and steps pending tool executions.
     pub fn assistant_tick(&mut self, ctx: &egui::Context) {
+        if cfg!(target_os = "android") {
+            // MCP-only Android edition: never load keys or start provider/model workers.
+            return;
+        }
         self.assistant.load_store();
         self.assistant.egui_ctx = Some(ctx.clone());
 
@@ -1254,6 +1258,7 @@ impl Editor {
 
     /// Sends a new user prompt in the active thread.
     pub fn assistant_send_user_message(&mut self, raw_text: String) {
+        if cfg!(target_os = "android") { return; }
         let mut text = raw_text.trim().to_string();
         let has_attachments = !self.assistant.pending_attachments.is_empty();
         if text.is_empty() && !has_attachments {
@@ -1336,6 +1341,7 @@ impl Editor {
 
     /// Retries the latest failed or incomplete assistant turn in the active thread.
     pub fn assistant_retry_last_turn(&mut self) {
+        if cfg!(target_os = "android") { return; }
         if self.assistant.is_busy() {
             return;
         }

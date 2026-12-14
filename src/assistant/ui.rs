@@ -618,6 +618,17 @@ impl Editor {
 
     /// Main dockable AI Assistant panel UI.
     pub fn assistant_ui(&mut self, ui: &mut egui::Ui) {
+        if cfg!(target_os = "android") {
+            ui.heading("MCP only");
+            ui.label("Connect an external AI client using the MCP panel. No provider API key is needed.");
+            if ui.button("Open MCP Live").clicked() {
+                self.assistant.settings_open = false;
+                self.mcp.tab = crate::mcp::ui::Tab::Activity;
+                self.mcp.panel_open = true;
+                self.mobile_ui.open_drawer = None;
+            }
+            return;
+        }
         let panel_rect = ui.available_rect_before_wrap();
         ui.set_max_width(panel_rect.width().max(80.0));
         ui.painter().rect_filled(panel_rect, 0.0, canvas_bg());

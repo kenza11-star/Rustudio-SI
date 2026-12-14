@@ -22,6 +22,12 @@ use crate::app::Editor;
 const SIDEBAR_WIDTH: f32 = 192.0;
 const ENTRY_HEIGHT: f32 = 38.0;
 const FOOTER_HEIGHT: f32 = 52.0;
+
+// Keep the mobile MCP window compact, with room for editor navigation.
+fn floating_size(safe: Vec2) -> Vec2 {
+    Vec2::new((safe.x * 0.57).clamp(260.0, 520.0), (safe.y * 0.73).clamp(200.0, 440.0))
+        .min((safe - Vec2::splat(16.0)).max(Vec2::splat(1.0)))
+}
 const LABEL_COL_WIDTH: f32 = 166.0;
 const STUDIO_BLUE: Color32 = Color32::from_rgb(0, 162, 255);
 const STUDIO_BLUE_HOVER: Color32 = Color32::from_rgb(38, 178, 255);
@@ -54,10 +60,10 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Settings => "General",
+            Tab::Settings => "Runtime",
             Tab::Permissions => "Permissions",
             Tab::Connect => "Connect",
-            Tab::Activity => "Activity",
+            Tab::Activity => "Live",
         }
     }
 
@@ -374,13 +380,22 @@ impl Editor {
             );
             let narrow = safe.width() < 640.0 || safe.height() < 500.0 || rustudio_core::rustudio_settings::mobile_ui();
             let pad = if narrow { Vec2::new(12.0, 12.0) } else { Vec2::splat(40.0) };
-            let max_size = (safe.size() - pad).max(Vec2::new(260.0, 220.0));
+            let max_size = if narrow {
+                (safe.size() * 0.86 - pad).max(Vec2::new(260.0, 200.0))
+                    .min((safe.size() - pad).max(Vec2::splat(1.0)))
+            } else {
+                (safe.size() - pad).max(Vec2::new(260.0, 220.0))
+            };
             let def_size = if narrow {
-                max_size
+                floating_size(safe.size()).min(max_size)
             } else {
                 Vec2::new(820.0, 580.0).min(max_size)
             };
-            let def_pos = safe.center() - def_size * 0.5;
+            let def_pos = if narrow {
+                Pos2::new(safe.max.x - def_size.x - 12.0, safe.min.y + 12.0)
+            } else {
+                safe.center() - def_size * 0.5
+            };
 
             let mut open = true;
             let mut want_close = false;
@@ -392,34 +407,34 @@ impl Editor {
                 .open(&mut open)
                 .constrain_to(safe)
                 .max_size(max_size)
-                .resizable(!narrow)
-                .movable(!narrow)
-                .collapsible(false)
+                .resizable(true)
+                .movable(true)
+                .collapsible(true)
                 .frame(
                     egui::Frame::window(&ctx.global_style())
                         .fill(theme::panel())
                         .inner_margin(egui::Margin::ZERO)
                         .stroke(Stroke::new(1.0, theme::divider())),
                 );
-            win = if narrow {
-                win.fixed_pos(def_pos).fixed_size(def_size)
-            } else {
-                win.default_pos(def_pos)
-                    .default_size(def_size)
-                    .min_size(Vec2::new(640.0, 420.0).min(max_size))
-            };
+            win = win.default_pos(def_pos)
+                .default_size(def_size)
+                .min_size(if narrow {
+                    Vec2::new(250.0, 160.0).min(max_size)
+                } else {
+                    Vec2::new(640.0, 420.0).min(max_size)
+                });
 
             win.show(ctx, |ui| {
                 let full = ui.available_rect_before_wrap();
-                let min_w = if narrow { full.width().max(240.0) } else { full.width().max(640.0) };
-                let min_h = if narrow { full.height().max(180.0) } else { full.height().max(390.0) };
+                let min_w = if narrow { full.width().max(240.0).min(max_size.x) } else { full.width().max(640.0) };
+                let min_h = if narrow { full.height().max(160.0).min(max_size.y) } else { full.height().max(390.0) };
                 let full = Rect::from_min_size(full.min, Vec2::new(min_w, min_h));
                 body_top_y = Some(full.min.y);
                 ui.allocate_rect(full, Sense::hover());
 
                 let touch_sized = mcp_touch_sized(narrow);
                 let footer_h = if touch_sized { FOOTER_HEIGHT } else { FOOTER_HEIGHT };
-                let body_h = (full.height() - footer_h - 1.0).max(120.0);
+                let body_h = (full.height() - footer_h - 1.0).max(100.0);
                 let hsep_rect = Rect::from_min_size(Pos2::new(full.min.x, full.min.y + body_h), Vec2::new(full.width(), 1.0));
                 let footer_rect = Rect::from_min_max(Pos2::new(full.min.x, hsep_rect.max.y), full.max);
                 no_scroll_rects.push(footer_rect);
@@ -539,6 +554,9 @@ impl Editor {
                     if top_y > r.min.y {
                         no_scroll_rects.push(Rect::from_min_max(r.min, Pos2::new(r.max.x, top_y)));
                     }
+                } else {
+                    // Collapsed window: its whole title bar is a direct touch target.
+                    no_scroll_rects.push(r);
                 }
             }
             if self.mcp.panel_open {
@@ -551,6 +569,7 @@ impl Editor {
                 });
             }
         } else {
+            self.ui_rects.remove("mcp.panel");
             ctx.data_mut(|d| {
                 d.remove::<Vec<Rect>>(egui::Id::new(MCP_NO_SCROLL_RECTS_KEY));
             });
@@ -647,7 +666,7 @@ impl Editor {
     }
 
     fn mcp_draw_top_tabs(&mut self, ui: &mut egui::Ui, total_w: f32) {
-        let tab_w = (total_w / Tab::ALL.len() as f32).max(60.0);
+        let tab_w = total_w / Tab::ALL.len() as f32;
         for tab in Tab::ALL {
             let selected = self.mcp.tab == tab;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 42.0), Sense::click());
@@ -721,11 +740,15 @@ impl Editor {
         if touch_sized {
             ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(36.0);
         }
-        // Page title header (matching Experience Settings)
-        ui.label(RichText::new(self.mcp.tab.label()).size(20.0).strong().color(Color32::WHITE));
-        ui.add_space(10.0);
+        let (status_col, status, detail) = self.mcp_status_badge();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(self.mcp.tab.label()).size(17.0).strong().color(theme::text()));
+            ui.colored_label(status_col, status).on_hover_text(detail);
+            ui.small(format!("{} clients", self.mcp.clients().len()));
+        });
+        ui.add_space(4.0);
         section_divider(ui);
-        ui.add_space(12.0);
+        ui.add_space(6.0);
 
         match self.mcp.tab {
             Tab::Settings => self.mcp_settings_ui(ui, narrow),
@@ -918,7 +941,7 @@ impl Editor {
                 let hint = if cfg!(target_arch = "wasm32") {
                     "Keep Rustudio Web in the foreground while an agent calls tools (iOS pauses background tabs)."
                 } else {
-                    "Keep Rustudio in the foreground while an agent calls tools (mobile OSes pause background apps)."
+                    "On Android, enable Background editor above for data operations while minimized. Screenshot and rendering calls still require the foreground."
                 };
                 info_banner(ui, hint);
             }
@@ -1069,8 +1092,17 @@ impl Editor {
         });
         ui.add_space(8.0);
 
+        let filter_id = egui::Id::new("mcp_activity_filter");
+        let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
+        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter AI, tool or target").char_limit(96));
+        ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+        let filter = filter.to_lowercase();
         let mut answer = None;
-        for a in self.mcp.activity.iter() {
+        for a in self.mcp.activity.iter().filter(|a| filter.is_empty()
+            || a.client.to_lowercase().contains(&filter)
+            || a.tool.to_lowercase().contains(&filter)
+            || a.target.to_lowercase().contains(&filter)
+            || super::controls::action_label(&a.tool).to_lowercase().contains(&filter)) {
             let waiting = self.mcp.confirm.iter().any(|(_, id, _)| *id == a.id);
             let (badge, col) = match a.ok {
                 Some(true) => ("OK", STUDIO_GREEN),
@@ -1085,12 +1117,17 @@ impl Editor {
                 .unwrap_or_else(|| format!("{:.0} s", a.started.elapsed().as_secs_f32()));
 
             card_frame(ui, |ui| {
-                let head = format!("{}  [{}]  {}  ·  {}  ·  {ms}", a.at, badge, a.tool, a.client);
+                let head = format!("{}  {}  {}  ·  {ms}", a.at, badge, super::controls::action_label(&a.tool));
+                ui.add(egui::Label::new(RichText::new(&a.client).size(12.0).strong()).truncate());
+                if !a.target.is_empty() { ui.add(egui::Label::new(RichText::new(&a.target).size(11.0).color(theme::text_dim())).truncate()); }
                 let row_col = if a.ok == Some(false) { theme::error() } else { col };
                 egui::CollapsingHeader::new(RichText::new(head).color(row_col).monospace().size(12.0))
                     .id_salt(("mcp_act", a.id))
                     .show(ui, |ui| {
                         ui.add_space(4.0);
+                        ui.label(format!("{} · {}", a.client, super::controls::platform_label(&a.client)));
+                        ui.monospace(&a.tool);
+                        if !a.target.is_empty() { ui.label(&a.target); }
                         if let Some(change) = &a.change {
                             if !change.before.is_empty() {ui.label("Before"); ui.monospace(&change.before);}
                             ui.label("Observed after execution");
@@ -1474,6 +1511,15 @@ mod tests {
         let n = super::snippets("http://x/mcp", None);
         assert!(!n.claude_http.contains("--header"));
         assert_eq!(super::shell_quote("/a b/c"), "'/a b/c'");
+    }
+
+    #[test]
+    fn mobile_floating_size_leaves_editor_visible() {
+        for safe in [egui::vec2(852.0, 393.0), egui::vec2(640.0, 320.0), egui::vec2(390.0, 844.0)] {
+            let size = super::floating_size(safe);
+            assert!(size.x < safe.x && size.y < safe.y);
+            assert!(size.x * size.y < safe.x * safe.y * 0.65);
+        }
     }
 
     #[test]

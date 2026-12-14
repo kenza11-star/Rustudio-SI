@@ -1777,17 +1777,8 @@ public class RustudioActivity extends NativeActivity {
 
     public void setOrientationMode(int mode) {
         runOnUiThread(() -> {
-            int orientation;
-            if (mode == 1) {
-                orientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-            } else if (mode == 2) {
-                orientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
-            } else if (mode == 3) {
-                orientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED;
-            } else {
-                orientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
-            }
-            setRequestedOrientation(orientation);
+            // The enhanced Android editor is landscape-only, including saved legacy settings.
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         });
     }
 

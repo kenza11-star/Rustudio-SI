@@ -36,7 +36,7 @@
             android:label="RuStudio Enhanced"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="fullUser"
+            android:screenOrientation="sensorLandscape"
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustNothing|stateHidden"
             android:configChanges="mcc|mnc|locale|touchscreen|orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|colorMode"
