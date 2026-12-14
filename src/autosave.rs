@@ -338,6 +338,13 @@ impl AutoSaveState {
 
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(mut meta) = entry.meta.clone() {
+            // Never adopt a rotating history slot as a writable active file.
+            if meta.id.starts_with("version-") {
+                self.active_entry = None;
+                self.last_autosaved_rev = None;
+                self.dirty_since = Some(Instant::now());
+                return;
+            }
             meta.pid = std::process::id();
             meta.revision = doc_rev;
             meta.dismissed = false;
@@ -501,8 +508,8 @@ impl Editor {
                         let _ = std::fs::remove_file(&outcome.meta_path);
                     }
                     Err(err) => {
-                        let _ = std::fs::remove_file(&outcome.data_path);
-                        let _ = std::fs::remove_file(&outcome.meta_path);
+                        // A failed atomic replace may have left the last valid
+                        // checkpoint in place. It still belongs to this document.
                         if still_relevant {
                             log::warn!(target: "rustudio::autosave", "Auto-save failed: {err}");
                             self.warn(format!("Auto-Recovery save failed: {err}"));
@@ -573,12 +580,18 @@ impl Editor {
             let now = Instant::now();
             let since = *self.autosave.dirty_since.get_or_insert(now);
             let interval = autosave_interval();
+            #[cfg(target_os = "android")]
+            let interval = if self.mcp.checkpoint_due() {
+                interval.min(Duration::from_secs(10))
+            } else { interval };
             let elapsed = now.saturating_duration_since(since);
             if elapsed >= interval {
                 // Defer slightly until an active viewport drag finishes so we
                 // don't clone a half-dragged state or hitch mouse motion.
                 if self.drag.is_none() && self.pinch_scale.is_none() {
                     self.start_autosave_job();
+                    #[cfg(target_os = "android")]
+                    self.mcp.checkpoint_started();
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
@@ -674,7 +687,7 @@ impl Editor {
                 let id = format!("p{pid}-d{}-t{now_unix}", doc.id);
                 let stem = sanitize_title_stem(&doc.title);
                 let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let file_name = format!("{stem}_AutoRecovery_{stamp}_d{}.{ext}", doc.id);
+                let file_name = format!("{stem}_AutoRecovery_{stamp}_p{pid}_d{}.{ext}", doc.id);
                 (id, file_name)
             }
         };
@@ -1751,6 +1764,10 @@ fn write_autosave_bytes(
     meta.byte_size = bytes.len() as u64;
     meta.saved_at_unix = now_unix_secs();
 
+    #[cfg(target_os = "android")]
+    if let Err(e) = archive_previous(data_path, m_path, &meta) {
+        log::warn!("Auto-Recovery could not rotate the prior version: {e}");
+    }
     // Commit the data file FIRST, then the metadata sidecar, so a power failure
     // never leaves metadata referencing a missing/unwritten recovery file.
     atomic_write_file(data_path, bytes)?;
@@ -1758,6 +1775,41 @@ fn write_autosave_bytes(
         .map_err(|e| format!("serialize metadata: {e}"))?;
     atomic_write_file(m_path, &meta_bytes)?;
     Ok(meta)
+}
+
+// A hard link preserves the prior inode across atomic replacement without
+// copying a second large place into RAM on suspend. The two older revisions
+// use the existing Auto Saves browser and its dismissed-entry retention.
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+fn archive_previous(data: &Path, metadata: &Path, next: &RecoveryMeta) -> Result<(), String> {
+    if !metadata.exists() || !data.is_file() { return Ok(()); }
+    let mut old: RecoveryMeta = serde_json::from_slice(&std::fs::read(metadata).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if old.id != next.id || old.file_name != next.file_name || old.revision == next.revision
+        || !is_safe_entry_id(&old.id) || old.id.starts_with("version-") { return Ok(()); }
+    let root = data.parent().ok_or("missing recovery directory")?;
+    let prefix = format!("version-{}-", old.id);
+    let ext = if old.kind == "model" { "rbxm" } else { "rbxl" };
+    old.id = format!("{prefix}{}", old.revision);
+    old.file_name = format!("{}.{}", old.id, ext);
+    old.dismissed = true;
+    let path = root.join(&old.file_name);
+    if !path.exists() { std::fs::hard_link(data, &path).map_err(|e| e.to_string())?; }
+    atomic_write_file(&meta_path(root, &old.id), &serde_json::to_vec(&old).map_err(|e|e.to_string())?)?;
+    let mut versions = Vec::new();
+    for item in std::fs::read_dir(meta_dir(root)).map_err(|e|e.to_string())?.flatten() {
+        let name = item.file_name();
+        let Some(id) = name.to_str().and_then(|s|s.strip_suffix(".json")) else {continue};
+        if let Some(n) = id.strip_prefix(&prefix).and_then(|s| s.parse::<u64>().ok()) {
+            versions.push((n,id.to_owned()));
+        }
+    }
+    versions.sort_unstable_by(|a,b|b.cmp(a));
+    for (_,id) in versions.into_iter().skip(2) {
+        let _ = std::fs::remove_file(root.join(format!("{id}.{ext}")));
+        let _ = std::fs::remove_file(meta_path(root, &id));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2167,6 +2219,32 @@ mod tests {
         assert!(recovered.find_named(ws, "AutosavedTower").is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_prior_versions_survive_atomic_replacement() {
+        let dir = temp_dir("versions");
+        let mut meta = RecoveryMeta {
+            version: META_VERSION, id: "editing".into(), pid: std::process::id(),
+            file_name: "castle.rbxl".into(), title: "Castle".into(),
+            kind: "place".into(), original_path: None, cloud: None, project_file: None,
+            saved_at_unix: now_unix_secs(), revision: 0, instance_count: 0, byte_size: 0, dismissed: false,
+        };
+        let data = dir.join(&meta.file_name);
+        let sidecar = meta_path(&dir, &meta.id);
+        for n in 1..=4 {
+            meta.revision = n;
+            archive_previous(&data, &sidecar, &meta).unwrap();
+            atomic_write_file(&data, &[n as u8]).unwrap();
+            atomic_write_file(&sidecar, &serde_json::to_vec(&meta).unwrap()).unwrap();
+        }
+        assert_eq!(std::fs::read(&data).unwrap(), vec![4]);
+        assert!(!dir.join("version-editing-1.rbxl").exists());
+        for n in [2,3] {
+            assert_eq!(std::fs::read(dir.join(format!("version-editing-{n}.rbxl"))).unwrap(), vec![n]);
+        }
+        assert_eq!(scan_and_clean_dir(&dir,None).iter().filter(|e|e.dismissed).count(),2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

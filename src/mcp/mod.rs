@@ -11,7 +11,7 @@
 //!   projects and models applied, plugins loaded at runtime, Play / Stop and
 //!   input, screenshots, Output with a cursor, place files, Team Create
 //!   status / drafts / waiting.
-//! - **Safety**: localhost only, the token, tool groups the person turns
+//! - **Safety**: loopback listener, authenticated remote transports, tool groups the person turns
 //!   on in the panel (live Team Create writes off by default), optional
 //!   confirmation in the editor, and errors rather than partial writes.
 //! - **UI** (ui.rs): the MCP button beside Collaborate (status at a glance)
@@ -27,6 +27,13 @@
 pub mod bridge;
 mod bee;
 mod exec;
+mod policy;
+mod journal;
+mod runtime;
+mod observe;
+mod controls;
+#[cfg(target_os = "android")]
+mod gateway;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_relay;
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,6 +84,10 @@ pub(crate) fn clip_text(s: &mut String, max: usize) {
 
 /// One call in the activity log.
 pub struct Activity {
+    approval: Option<((u64,u64),bool)>,
+    pub(crate) executed: bool,
+    input_size: usize,
+    pub(crate) change: Option<observe::Change>,
     pub id: u64,
     pub at: String,
     pub client: String,
@@ -302,6 +313,10 @@ pub(crate) struct Pending {
 }
 
 pub struct Mcp {
+    runtime: runtime::Runtime,
+    observer: observe::Observer,
+    #[cfg(target_os = "android")]
+    gateway: Option<gateway::Gateway>,
     pub settings: McpSettings,
     /// Where the settings are kept (None: this run doesn't keep them).
     #[cfg(not(target_arch = "wasm32"))]
@@ -344,6 +359,10 @@ pub struct Mcp {
 impl Default for Mcp {
     fn default() -> Self {
         Mcp {
+            runtime: Default::default(),
+            observer: Default::default(),
+            #[cfg(target_os = "android")]
+            gateway: None,
             settings: McpSettings::default(),
             #[cfg(not(target_arch = "wasm32"))]
             settings_file: None,
@@ -403,6 +422,10 @@ impl Mcp {
                 if !f.exists() {
                     let _ = self.settings.save(f);
                 }
+            }
+            #[cfg(target_os = "android")]
+            if let Some(f) = &file {
+                self.runtime.paused = self.runtime.journal.load(f.with_file_name("mcp-queue.json"));
             }
             self.settings_file = file;
             self.env_port = std::env::var("RUSTUDIO_MCP").ok().and_then(|v| match v.trim() {
@@ -483,7 +506,7 @@ impl Mcp {
     /// True when MCP has incoming jobs or in-flight ops that should be ticked
     /// immediately rather than waiting for the idle background poll cadence.
     pub fn has_urgent_work(&self) -> bool {
-        if !self.pending.is_empty() {
+        if !self.pending.is_empty() || (!self.runtime.paused && !self.runtime.queue.is_empty()) {
             return true;
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -656,6 +679,9 @@ impl Mcp {
     }
 
     fn stop_server(&mut self) {
+        #[cfg(target_os = "android")]
+        { self.gateway = None; }
+        self.reject_queue("Server stopped before this operation ran.");
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.server = None;
@@ -664,11 +690,13 @@ impl Mcp {
         // Calls still queued or running get an answer.
         let pending = std::mem::take(&mut self.pending);
         for p in pending {
-            self.deliver_reply(p.reply, ToolResult::error("rustudio's MCP server was turned off"));
-        }
-        let confirm = std::mem::take(&mut self.confirm);
-        for (job, _, _) in confirm {
-            self.deliver_reply(job.reply, ToolResult::error("rustudio's MCP server was turned off"));
+            let response = ToolResult::error("Server stopped during execution. Outcome unknown. Verify state before retrying.");
+            if let Some(r) = self.runtime.journal.active.iter().find(|r| r.id == p.act) {
+                self.runtime.journal.recovered.push(r.clone());
+                self.runtime.paused = true;
+            }
+            self.log_end(p.act, &response);
+            self.deliver_reply(p.reply, response);
         }
         #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
         {
@@ -694,8 +722,13 @@ impl Mcp {
         let id = self.next_id;
         self.next_id += 1;
         let mut args = job.args.to_string();
+        let input_size = args.len();
         clip_text(&mut args, 300);
         self.activity.push_front(Activity {
+            approval: None,
+            executed: false,
+            input_size,
+            change: None,
             id,
             at: chrono::Local::now().format("%H:%M:%S").to_string(),
             client: job.client.clone(),
@@ -706,11 +739,16 @@ impl Mcp {
             started: Instant::now(),
             ms: None,
         });
-        self.activity.truncate(ACTIVITY);
+        if self.activity.len() > ACTIVITY {
+            if let Some(i) = self.activity.iter().rposition(|a| a.ok.is_some()) {
+                self.activity.remove(i);
+            }
+        }
         id
     }
 
     pub(crate) fn log_end(&mut self, id: u64, r: &ToolResult) {
+        self.retire(id);
         if let Some(a) = self.activity.iter_mut().find(|a| a.id == id) {
             a.ok = Some(!r.is_error);
             let mut s = r.summary();
@@ -727,7 +765,7 @@ impl Mcp {
 
     /// Calls still running or waiting for the person to allow them.
     pub(crate) fn has_work(&self) -> bool {
-        !self.pending.is_empty() || !self.confirm.is_empty()
+        !self.pending.is_empty() || !self.confirm.is_empty() || (!self.runtime.paused && !self.runtime.queue.is_empty())
     }
 }
 
@@ -755,6 +793,8 @@ impl crate::app::Editor {
             let info = self.mcp_session_json(0);
             self.mcp.sync_server_web(ctx, &info);
         }
+        #[cfg(target_os = "android")]
+        self.mcp.sync_gateway();
         self.mcp.output.sync(&self.game.log, self.game.log_drained);
         let rev = (self.game.doc.id, self.game.doc.revision);
         if (self.mcp.doc_rev.0, self.mcp.doc_rev.1) != rev {
@@ -766,7 +806,9 @@ impl crate::app::Editor {
         {
             if let Some(w) = &mut self.mcp.web {
                 for a in w.drain_auth_requests() {
-                    self.mcp.auth_requests.push_back(a);
+                    if self.mcp.auth_requests.len() < 16 {
+                        self.mcp.auth_requests.push_back(a);
+                    } else { w.send_auth_decision(&a.auth_id, false); }
                 }
             }
             while self
@@ -797,23 +839,16 @@ impl crate::app::Editor {
         let mut jobs: Vec<Job> = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(s) = &self.mcp.server {
-            jobs.extend(s.jobs.try_iter());
+            jobs.extend(s.jobs.try_iter().take(8));
         }
         #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
         if let Some(w) = &mut self.mcp.web {
             jobs.extend(w.drain_jobs());
         }
         for job in jobs {
-            let act = self.mcp.log_start(&job);
-            match self.mcp_gate(&job) {
-                Err(e) => self.mcp_finish(job.reply, act, ToolResult::error(e)),
-                Ok(true) => {
-                    ctx.request_repaint();
-                    self.mcp.confirm.push_back((job, act, Instant::now()));
-                }
-                Ok(false) => self.mcp_run(job, act),
-            }
+            self.admit(job);
         }
+        self.pump(ctx);
         // Calls the person didn't answer in time.
         while self.mcp.confirm.front().is_some_and(|(_, _, at)| at.elapsed() > CONFIRM_TIMEOUT) {
             let (job, act, _) = self.mcp.confirm.pop_front().unwrap();
@@ -821,6 +856,10 @@ impl crate::app::Editor {
         }
         let pending = std::mem::take(&mut self.mcp.pending);
         for mut p in pending {
+            if self.app_suspended && matches!(p.op, Op::Shot { .. } | Op::PixelInspect { .. } | Op::Input { .. }) {
+                self.mcp_finish(p.reply, p.act, ToolResult::error("Editor suspended during a surface-dependent operation."));
+                continue;
+            }
             match self.mcp_poll(&mut p.op, ctx) {
                 Some(r) => self.mcp_finish(p.reply, p.act, r),
                 None if Instant::now() > p.deadline => {
@@ -848,7 +887,11 @@ impl crate::app::Editor {
 
     /// Runs a call (allowed, confirmed).
     pub(crate) fn mcp_run(&mut self, job: Job, act: u64) {
+        let before = self.observe_before(&job, act);
         let step = self.mcp_call(&job.tool, &job.args);
+        if let Step::Done(ref result) = step {
+            if !result.is_error { self.observe_after(&job, act, before, result); }
+        }
         match step {
             Step::Done(r) => self.mcp_finish(job.reply, act, r),
             Step::Wait(op, limit) => self.mcp.pending.push(Pending { reply: job.reply, act, op, deadline: Instant::now() + limit }),
@@ -860,7 +903,7 @@ impl crate::app::Editor {
         let Some(i) = self.mcp.confirm.iter().position(|(_, a, _)| *a == act) else { return };
         let (job, act, _) = self.mcp.confirm.remove(i).unwrap();
         if allow {
-            self.mcp_run(job, act);
+            self.approved(job, act);
         } else {
             self.mcp_finish(job.reply, act, ToolResult::error("The person in rustudio declined this call."));
         }

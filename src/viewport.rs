@@ -970,7 +970,7 @@ impl Editor {
     }
 
     fn handles_for_tool_with_depth(&self, rect: Rect, tool: Tool) -> Vec<(Handle, Vec<Pos2>, f32)> {
-        let mut out = Vec::new();
+        let out = Vec::new();
         if matches!(tool, Tool::Select | Tool::None | Tool::Lock) {
             return out;
         }
@@ -982,6 +982,33 @@ impl Editor {
         let Some((origin, axes, half)) = self.gizmo_frame() else {
             return out;
         };
+        self.project_handles(rect, tool, origin, axes, half)
+    }
+
+    pub(crate) fn mcp_gizmo(&self, painter: &egui::Painter, rect: Rect, tool: Tool, part: &ScenePart) {
+        let tools: &[Tool] = if tool == Tool::Transform {
+            &[Tool::Move, Tool::Rotate]
+        } else { std::slice::from_ref(&tool) };
+        for &tool in tools {
+            let axes = if tool == Tool::Scale || self.game.local_space { part.xf.rot } else { Mat3::IDENTITY };
+            for (h, pts, _) in self.project_handles(rect, tool, part.xf.pos, axes, part.size * 0.5) {
+                let color = gizmo_color(h.axis);
+                let stroke = Stroke::new(2.0 * gizmo_thickness(), color);
+                match tool {
+                    Tool::Move => painter.arrow(pts[0], pts[1] - pts[0], stroke),
+                    Tool::Rotate => { painter.add(egui::Shape::line(pts, stroke)); }
+                    Tool::Scale => {
+                        painter.line_segment([pts[0], pts[1]], stroke);
+                        painter.circle_filled(pts[1], 6.0 * gizmo_size(), color);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn project_handles(&self, rect: Rect, tool: Tool, origin: Vec3, axes: Mat3, half: Vec3) -> Vec<(Handle, Vec<Pos2>, f32)> {
+        let mut out = Vec::new();
         let cam_pos = self.game.cam.pos;
         let cam_pos_d = self.game.cam.pos_d();
         let cam_fwd = self.game.cam.forward();
@@ -4131,6 +4158,9 @@ impl Editor {
             } else {
                 self.draw_selection(&painter, rect);
             }
+        }
+        if !self.clean_view && !suppress_studio_selection {
+            self.mcp_markers(&painter, rect);
         }
         if let Some(pick) = self.props.ref_pick.as_ref() {
             let msg = if cfg!(any(target_os = "android", target_os = "ios")) || rustudio_core::rustudio_settings::mobile_ui() {

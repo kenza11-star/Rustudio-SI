@@ -33,6 +33,13 @@ public class KeepAliveService extends Service {
         return running;
     }
 
+    static boolean notificationsAllowed(android.content.Context context) {
+        NotificationManager nm = context.getSystemService(NotificationManager.class);
+        if (nm == null || !nm.areNotificationsEnabled()) return false;
+        NotificationChannel channel = nm.getNotificationChannel(CHANNEL_ID);
+        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -41,7 +48,7 @@ public class KeepAliveService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        if (intent == null || ACTION_STOP.equals(intent.getAction()) || !notificationsAllowed(this)) {
             stopAndCleanup();
             return START_NOT_STICKY;
         }
@@ -69,11 +76,6 @@ public class KeepAliveService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
         stopAndCleanup();
-        // User swiped Rustudio away from Recents: terminate the process cleanly
-        // so reopening never attaches to a winit/NativeActivity stuck in
-        // onDestroy() (which would render a permanent black screen).
-        android.os.Process.killProcess(android.os.Process.myPid());
-        System.exit(0);
     }
 
     @Override
@@ -148,20 +150,20 @@ public class KeepAliveService extends Service {
         if (icon != 0) {
             b.setSmallIcon(icon);
         }
-        b.setContentTitle("Rustudio session active")
-            .setContentText("Keeping your project alive in the background. Tap to return.")
+        b.setContentTitle("RuStudio Enhanced is active")
+            .setContentText("Editor and enabled MCP tools can run in the background.")
             .setContentIntent(resumePi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED);
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
 
         Notification.Action stopAction = new Notification.Action.Builder(
             null,
-            "Pause Keep-Alive",
+            "Stop background work",
             stopPi
         ).build();
         b.addAction(stopAction);

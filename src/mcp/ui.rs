@@ -71,7 +71,7 @@ impl Tab {
     }
 }
 
-fn copy_text(ctx: &egui::Context, text: String) {
+pub(super) fn copy_text(ctx: &egui::Context, text: String) {
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::{JsCast, JsValue};
@@ -758,6 +758,8 @@ impl Editor {
         section_divider(ui);
         ui.add_space(12.0);
 
+        #[cfg(target_os = "android")]
+        self.android_controls(ui, &mut changed);
         section_heading(ui, "Transport");
         ui.add_space(8.0);
         setting_row(ui, narrow, "Protocol", |ui| {
@@ -1045,6 +1047,7 @@ impl Editor {
     }
 
     fn mcp_activity_ui(&mut self, ui: &mut egui::Ui, touch_sized: bool) {
+        self.control_center(ui);
         if self.mcp.activity.is_empty() {
             card_frame(ui, |ui| {
                 ui.add_space(12.0);
@@ -1073,6 +1076,7 @@ impl Editor {
                 Some(true) => ("OK", STUDIO_GREEN),
                 Some(false) => ("ERR", theme::error()),
                 None if waiting => ("ASK", theme::warn()),
+                None if !a.executed => ("QUEUED", theme::text_dim()),
                 None => ("RUN", STUDIO_BLUE),
             };
             let ms = a
@@ -1087,6 +1091,11 @@ impl Editor {
                     .id_salt(("mcp_act", a.id))
                     .show(ui, |ui| {
                         ui.add_space(4.0);
+                        if let Some(change) = &a.change {
+                            if !change.before.is_empty() {ui.label("Before"); ui.monospace(&change.before);}
+                            ui.label("Observed after execution");
+                            ui.monospace(&change.after);
+                        }
                         ui.label(RichText::new("Arguments").size(11.0).color(theme::text_dim()));
                         ui.label(RichText::new(&a.args).monospace().size(11.5).color(theme::text()));
                         if a.ok.is_some() {

@@ -709,11 +709,49 @@ public class RustudioActivity extends NativeActivity {
         handleIncomingIntent(intent);
     }
 
+    // Only a visible editor and an explicit user action can start this session.
+    private static final int KEEP_ALIVE_PERMISSION = 4117;
+    private boolean resumed;
+    private boolean pendingKeepAlive;
+
     @Override
-    protected void onStart() {
-        super.onStart();
-        if (!isTestLoopLaunch) {
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (pendingKeepAlive && KeepAliveService.notificationsAllowed(this)) {
+            pendingKeepAlive = false;
             startKeepAliveService();
+        }
+    }
+
+    public void setKeepAlive(int enabled) {
+        runOnUiThread(() -> {
+            pendingKeepAlive = false;
+            if (enabled == 0) {
+                stopKeepAliveService();
+                return;
+            }
+            if (!resumed || isFinishing() || isDestroyed() || isTestLoopLaunch) return;
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                pendingKeepAlive = true;
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, KEEP_ALIVE_PERMISSION);
+                return;
+            }
+            startKeepAliveService();
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code, permissions, grants);
+        if (code == KEEP_ALIVE_PERMISSION && pendingKeepAlive) {
+            pendingKeepAlive = grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (resumed && pendingKeepAlive) {
+                pendingKeepAlive = false;
+                startKeepAliveService();
+            }
         }
     }
 
@@ -733,7 +771,7 @@ public class RustudioActivity extends NativeActivity {
     }
 
     private void startKeepAliveService() {
-        if (KeepAliveService.isRunning()) {
+        if (!resumed || isTestLoopLaunch || KeepAliveService.isRunning() || !KeepAliveService.notificationsAllowed(this)) {
             return;
         }
         try {
@@ -758,11 +796,12 @@ public class RustudioActivity extends NativeActivity {
     }
 
     public boolean isKeepAliveRunning() {
-        return KeepAliveService.isRunning();
+        return KeepAliveService.isRunning() && KeepAliveService.notificationsAllowed(this);
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
         releaseHardwareMouseCapture(false);
         super.onPause();
     }

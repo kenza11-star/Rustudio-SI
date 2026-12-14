@@ -337,6 +337,10 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                     app.ed.app_suspended = true;
                     app.ed.app_suspended_at = Some(rustudio_core::time::Instant::now());
                     app.ed.autosave_on_suspend();
+                    #[cfg(target_os = "android")]
+                    if !rustudio_core::android_ffi::keep_alive_running() {
+                        app.ed.mcp.suspend_transports();
+                    }
                 }
             }
         }
@@ -539,6 +543,11 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
             if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
                 if let Ok(mut app) = app.try_borrow_mut() {
                     let now = Instant::now();
+                    if !rustudio_core::android_ffi::keep_alive_running() {
+                        app.ed.mcp.suspend_transports();
+                        event_loop.set_control_flow(ControlFlow::Wait);
+                        return;
+                    }
                     if let Some(deadline) = app.tick_between_frames(now, true) {
                         let min_floor = if app.ed.mcp.has_urgent_work() {
                             Duration::from_millis(25)

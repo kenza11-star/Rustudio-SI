@@ -233,12 +233,17 @@ fi
 
 # 8. Align and sign APK.
 ALIGNED_APK="$STAGE/aligned.apk"
-"$BUILD_TOOLS/zipalign" -f -p 4 "$STAGE/unaligned.apk" "$ALIGNED_APK"
+"$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/unaligned.apk" "$ALIGNED_APK"
 
 KEYSTORE="${ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
 KS_PASS="${ANDROID_KEYSTORE_PASS:-android}"
 KEY_ALIAS="${ANDROID_KEY_ALIAS:-androiddebugkey}"
 KEY_PASS="${ANDROID_KEY_PASS:-android}"
+
+if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+    test -s "$KEYSTORE" || { echo "Signing keystore missing" >&2; exit 1; }
+    : "${ANDROID_KEYSTORE_PASS:?}" "${ANDROID_KEY_PASS:?}" "${ANDROID_KEY_ALIAS:?}"
+fi
 
 if [ ! -f "$KEYSTORE" ]; then
     mkdir -p "$(dirname "$KEYSTORE")"
@@ -254,12 +259,13 @@ if [ ! -f "$KEYSTORE" ]; then
         -dname "CN=Rustudio Debug,O=Rustudio,C=US" >/dev/null 2>&1
 fi
 
+export KS_PASS KEY_PASS
 FINAL_APK="$OUT/rustudio-${VERSION}-${OUT_SUFFIX}.apk"
 "$BUILD_TOOLS/apksigner" sign \
     --ks "$KEYSTORE" \
-    --ks-pass "pass:$KS_PASS" \
+    --ks-pass env:KS_PASS \
     --ks-key-alias "$KEY_ALIAS" \
-    --key-pass "pass:$KEY_PASS" \
+    --key-pass env:KEY_PASS \
     --out "$FINAL_APK" \
     "$ALIGNED_APK"
 

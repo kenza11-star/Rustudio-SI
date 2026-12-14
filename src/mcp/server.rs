@@ -109,6 +109,8 @@ impl Shared {
 pub struct Server {
     pub port: u16,
     pub jobs: Receiver<Job>,
+    #[cfg(target_os = "android")]
+    pub(super) tunnel_tx: Sender<Job>,
     pub shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
 }
@@ -139,20 +141,31 @@ impl Server {
     fn serve(listener: TcpListener, port: u16, shared: Arc<Mutex<Shared>>) -> Server {
         let (tx, jobs) = channel::<Job>();
         let stop = Arc::new(AtomicBool::new(false));
+        #[cfg(target_os = "android")]
+        let tunnel_tx = tx.clone();
         let stop2 = stop.clone();
         let shared2 = shared.clone();
         let _ = std::thread::Builder::new().name("mcp-listen".into()).spawn(move || {
+            let slots = Arc::new(());
             for stream in listener.incoming() {
                 if stop2.load(Ordering::Acquire) {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
+                if Arc::strong_count(&slots) > 12 { continue; }
+                let guard = slots.clone();
                 let (tx, shared, stop) = (tx.clone(), shared2.clone(), stop2.clone());
-                let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || connection(stream, &tx, &shared, &stop));
+                let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
+                    let _guard = guard;
+                    connection(stream, &tx, &shared, &stop, None)
+                });
             }
         });
         log::info!("MCP server listening on 127.0.0.1:{port}");
-        Server { port, jobs, shared, stop }
+        Server { port, jobs, shared, stop,
+            #[cfg(target_os = "android")]
+            tunnel_tx,
+        }
     }
 }
 
@@ -173,8 +186,13 @@ impl Request {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_request(r: &mut BufReader<TcpStream>) -> Result<Option<Request>, String> {
+    fn line_bounded(r: &mut BufReader<TcpStream>, s:&mut String) -> std::io::Result<usize> {
+        let n = r.take(8193).read_line(s)?;
+        if n>8192 {return Err(std::io::Error::other("header too long"))}
+        Ok(n)
+    }
     let mut line = String::new();
-    if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+    if line_bounded(r, &mut line).map_err(|e| e.to_string())? == 0 {
         return Ok(None);
     }
     let mut parts = line.split_whitespace();
@@ -183,7 +201,7 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Result<Option<Request>, String>
     let mut headers = Vec::new();
     loop {
         let mut h = String::new();
-        if r.read_line(&mut h).map_err(|e| e.to_string())? == 0 {
+        if line_bounded(r, &mut h).map_err(|e| e.to_string())? == 0 {
             return Ok(None);
         }
         let h = h.trim_end();
@@ -201,16 +219,16 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Result<Option<Request>, String>
     if req.header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
         loop {
             let mut size = String::new();
-            r.read_line(&mut size).map_err(|e| e.to_string())?;
+            line_bounded(r, &mut size).map_err(|e| e.to_string())?;
             let n = usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16).map_err(|e| e.to_string())?;
-            if req.body.len() + n > MAX_BODY {
+            if n > MAX_BODY - req.body.len() {
                 return Err("body too large".into());
             }
             let start = req.body.len();
             req.body.resize(start + n, 0);
             r.read_exact(&mut req.body[start..]).map_err(|e| e.to_string())?;
             let mut crlf = String::new();
-            r.read_line(&mut crlf).map_err(|e| e.to_string())?;
+            line_bounded(r, &mut crlf).map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
@@ -254,7 +272,8 @@ pub fn token_ok(header: Option<&str>, token: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, stop: &AtomicBool) {
+pub(super) fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, stop: &AtomicBool, tunnel_token: Option<&str>) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let Ok(mut out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
@@ -271,23 +290,26 @@ fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, 
             }
         };
         let close = req.header("connection").is_some_and(|c| c.eq_ignore_ascii_case("close"));
-        if handle(&req, &mut out, tx, shared).is_err() || close {
+        if stop.load(Ordering::Acquire) { return; }
+        if handle(&req, &mut out, tx, shared, tunnel_token).is_err() || close {
             return;
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>) -> std::io::Result<()> {
+fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tunnel_token: Option<&str>) -> std::io::Result<()> {
     let path = req.path.split('?').next().unwrap_or("");
     if !origin_allowed(req.header("origin")) {
         return respond(out, "403 Forbidden", &[], b"Origin not allowed");
     }
-    let (token, require) = {
+    let (token, require) = if let Some(ephemeral) = tunnel_token {
+        (ephemeral.to_string(), true)
+    } else {
         let s = shared.lock().unwrap();
         (s.token.clone(), s.require_token)
     };
-    if require && !token_ok(req.header("authorization"), &token) {
+    if require && (token.is_empty() || !token_ok(req.header("authorization"), &token)) {
         return respond(
             out,
             "401 Unauthorized",
@@ -328,9 +350,14 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
             let mut call = |tool: &str, args: J| call_editor(tx, shared, tool, args, &client);
             let reply = handle_message(&msg, &info, &mut call);
             let mut headers = vec![("Content-Type", "application/json".to_string())];
-            if let Some(name) = reply.initialized {
+            if let Some(mut name) = reply.initialized {
+                super::clip_text(&mut name, 64);
+                let mut state = shared.lock().unwrap();
+                state.clients.retain(|_,c| c.last_seen.elapsed() < CLIENT_IDLE);
+                if state.clients.len() >= 128 {return respond(out, "503 Service Unavailable", &[], b"Session limit reached");}
                 let id = super::settings::new_token();
-                shared.lock().unwrap().clients.insert(id.clone(), ClientInfo { name, last_seen: Instant::now() });
+                let label = format!("{} · {}",name, &blake3::hash(id.as_bytes()).to_hex()[..6]);
+                state.clients.insert(id.clone(), ClientInfo { name:label, last_seen: Instant::now() });
                 headers.push(("Mcp-Session-Id", id));
             }
             match reply.response {

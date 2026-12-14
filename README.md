@@ -1,3 +1,11 @@
+# RuStudio Enhanced
+
+Unofficial Android derivative of [rustudio-org/rustudio](https://github.com/rustudio-org/rustudio), modified 14 December 2026. See [Enhanced usage, security, build and release notes](docs/ENHANCED.md) before enabling remote access. Distributed under [GPL-3.0-only](LICENSE). [Upstream credits](CREDITS.md) and vendored notices are retained.
+
+The following is the original upstream README. Its official download and support links refer to the upstream project.
+
+---
+
 <p align="center">
   <img src="assets/icons/rustudio-256.png" width="128" alt="rustudio icon">
 </p>

@@ -4,6 +4,10 @@ name: Android APK
 on:
   workflow_dispatch:
     inputs:
+      publish:
+        description: Publish a signed release from main (requires Android signing secrets)
+        type: boolean
+        default: false
       abi:
         description: Target ABI (arm64-v8a for 64-bit devices, armeabi-v7a for 32-bit ARM devices, x86_64 for emulator, universal for arm64+x86_64)
         required: false
@@ -22,8 +26,24 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev haproxy
+      - run: node --test scripts/mcp-relay.test.mjs scripts/mcp-split.test.mjs
+      - run: |
+          cargo test --locked -p rustudio --lib -- mcp:: autosave:: native_loop::
   android-build:
-    timeout-minutes: 45
+    timeout-minutes: 100
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -50,7 +70,26 @@ jobs:
             "ndk;27.2.12479018"
 
       - name: Build Android APK
+        env:
+          SIGNED: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
+          SIGNING_KEY: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_PASS || '' }}
+          ANDROID_KEY_PASS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEY_PASS || '' }}
+          ANDROID_KEY_ALIAS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEY_ALIAS || '' }}
         run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018"
+          if [[ "$SIGNED" == true ]]; then
+            umask 077
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/enhanced.jks"
+            trap 'unlink "$ANDROID_KEYSTORE"' EXIT
+            printf '%s' "${SIGNING_KEY:?Missing signing key}" | base64 --decode > "$ANDROID_KEYSTORE"
+            unset SIGNING_KEY
+            export ANDROID_VERSION_CODE=$((1200000 + GITHUB_RUN_NUMBER))
+          elif [[ "${{ inputs.publish }}" == true ]]; then
+            echo "Publish only from main" >&2
+            exit 1
+          fi
           chmod +x tools/android/build-apk.sh
           case "${{ inputs.abi }}" in
             armeabi-v7a) tools/android/build-apk.sh --arm32 ;;
@@ -59,22 +98,45 @@ jobs:
             *)           tools/android/build-apk.sh --arm64 ;;
           esac
 
-      - name: Verify APK contents
-        run: |
-          APK=$(ls target/android/rustudio-*-${{ inputs.abi }}.apk | head -n 1)
-          test -f "$APK"
-          unzip -l "$APK" | grep -q 'classes.dex'
-          unzip -l "$APK" | grep -q 'assets/resources/api-dump.json'
-          if [ "${{ inputs.abi }}" = "x86_64" ]; then
-            unzip -l "$APK" | grep -q 'lib/x86_64/librustudio_android.so'
-          elif [ "${{ inputs.abi }}" = "armeabi-v7a" ]; then
-            unzip -l "$APK" | grep -q 'lib/armeabi-v7a/librustudio_android.so'
-          else
-            unzip -l "$APK" | grep -q 'lib/arm64-v8a/librustudio_android.so'
-          fi
-
+      - name: Verify APK contents and signature
+        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi }}.apk)" "${{ inputs.abi }}"
       - uses: actions/upload-artifact@v4
         with:
           name: rustudio-android-${{ inputs.abi }}
           path: target/android/rustudio-*-${{ inputs.abi }}.apk
+          if-no-files-found: error
           retention-days: 14
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: [regression, android-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustudio-android-${{ inputs.abi }}
+          path: release/
+      - name: Publish corresponding GPL source and APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ABI: ${{ inputs.abi }}
+        run: |
+          set -euo pipefail
+          tag="enhanced-$GITHUB_RUN_NUMBER"
+          git archive --format=tar.gz --prefix=Rustudio-Enhanced/ -o release/source.tar.gz "$GITHUB_SHA"
+          cd release
+          file=$(ls *.apk)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -n1)
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
+          jq -n --arg version "$version" --arg abi "$ABI" --arg apk "$file" \
+            --arg url "$base/download/$tag/$file" --arg page "$base/tag/$tag" \
+            --arg sum "$(sha256sum "$file" | cut -d' ' -f1)" --argjson code "$((1200000 + GITHUB_RUN_NUMBER))" \
+            '{version:$version,version_code:$code,page:$page,apks:{($abi):{name:$apk,url:$url,sha256:$sum}}}' >latest.json
+          sha256sum "$file" source.tar.gz latest.json > SHA256SUMS
+          gh release create "$tag" --target "$GITHUB_SHA" --title "RuStudio Enhanced $version · $ABI · $GITHUB_RUN_NUMBER" \
+            --notes-file ../docs/ENHANCED.md "$file" source.tar.gz SHA256SUMS latest.json

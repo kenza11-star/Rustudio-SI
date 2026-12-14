@@ -131,6 +131,8 @@ impl Groups {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpSettings {
+    pub gateway_code: String,
+    pub gateway_enabled: bool,
     pub enabled: bool,
     pub port: u16,
     /// Stable per-browser session id used for the Web MCP relay URL (`/__mcp/<session_id>`).
@@ -145,6 +147,8 @@ pub struct McpSettings {
 impl Default for McpSettings {
     fn default() -> Self {
         McpSettings {
+            gateway_code: String::new(),
+            gateway_enabled: false,
             enabled: false,
             port: DEFAULT_PORT,
             session_id: String::new(),
@@ -215,14 +219,7 @@ impl McpSettings {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = file.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, file).map_err(|e| format!("{}: {e}", file.display()))
+        crate::autosave::atomic_write_file(file, text.as_bytes())
     }
 
     #[cfg(target_arch = "wasm32")]

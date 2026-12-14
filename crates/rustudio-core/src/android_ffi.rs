@@ -785,3 +785,12 @@ pub fn install_apk(apk_path: &std::path::Path) -> Result<(), String> {
         None => Err("Android installer bridge unavailable".into()),
     }
 }
+
+/// Android owns the service lifecycle. A request alone never grants background work.
+pub fn keep_alive_running() -> bool {
+    call_bool("isKeepAliveRunning")
+}
+
+pub fn set_keep_alive(enabled: bool) {
+    call_void_int("setKeepAlive", i32::from(enabled));
+}

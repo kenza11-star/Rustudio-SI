@@ -63,6 +63,7 @@ struct SharedState {
     state: WebState,
     mcp_url: Option<String>,
     incoming_jobs: VecDeque<Job>,
+    incoming_bytes: usize,
     auth_requests: VecDeque<PendingAuth>,
     clients: Vec<ClientInfo>,
     oauth_clients: Vec<OAuthClient>,
@@ -190,6 +191,7 @@ fn relay_worker(
                         reason: format!("register failed: {e}"),
                     };
                     st.repaint();
+                    drop(st); // Never hold the UI mutex through exponential backoff.
                     if wait_backoff(&rx, attempt) {
                         return;
                     }
@@ -417,9 +419,8 @@ fn handle_relay_frame(text: &str, shared: &Arc<Mutex<SharedState>>, attempt: &mu
             }
             log::info!(
                 target: "rustudio::mcp",
-                "relay registered (sid={}, url={})",
-                sid_prefix(&st.session_id),
-                st.mcp_url.as_deref().unwrap_or("")
+                "relay registered (sid={})",
+                sid_prefix(&st.session_id)
             );
             st.repaint();
             None
@@ -429,7 +430,7 @@ fn handle_relay_frame(text: &str, shared: &Arc<Mutex<SharedState>>, attempt: &mu
             let now = Instant::now();
             if let Some(arr) = msg.get("clients").and_then(|v| v.as_array()) {
                 st.clients = arr
-                    .iter()
+                    .iter().take(128)
                     .filter_map(|c| {
                         let name = c.get("name")?.as_str()?.to_string();
                         Some(ClientInfo { name, last_seen: now })
@@ -438,7 +439,7 @@ fn handle_relay_frame(text: &str, shared: &Arc<Mutex<SharedState>>, attempt: &mu
             }
             if let Some(arr) = msg.get("oauth_clients").and_then(|v| v.as_array()) {
                 st.oauth_clients = arr
-                    .iter()
+                    .iter().take(128)
                     .filter_map(|c| {
                         Some(OAuthClient {
                             client_id: c.get("client_id")?.as_str()?.to_string(),
@@ -465,6 +466,9 @@ fn handle_relay_frame(text: &str, shared: &Arc<Mutex<SharedState>>, attempt: &mu
                     "oauth request received (sid={}, client={client_name})",
                     sid_prefix(&st.session_id)
                 );
+                if st.auth_requests.len() >= 16 {
+                    return Some(json!({"type":"auth_decision","auth_id":auth_id,"approved":false}).to_string());
+                }
                 st.auth_requests.push_back(PendingAuth {
                     auth_id,
                     client_name,
@@ -506,6 +510,13 @@ fn handle_relay_frame(text: &str, shared: &Arc<Mutex<SharedState>>, attempt: &mu
                     "tool call queued (sid={}, tool={name}, client={client})",
                     sid_prefix(&st.session_id)
                 );
+                if st.incoming_jobs.len() >= 16 || st.incoming_bytes.saturating_add(text.len()) > 16 << 20 {
+                    let resp = json!({"jsonrpc":"2.0","id":rpc_id,"error":{"code":-32000,"message":"MCP transport busy or payload too large"}});
+                    return Some(json!({"type":"response","id":req_id,"response":resp}).to_string());
+                }
+                let mut client = client;
+                super::clip_text(&mut client, 64);
+                st.incoming_bytes += text.len();
                 st.incoming_jobs.push_back(Job {
                     tool: name.to_string(),
                     args,
@@ -603,6 +614,7 @@ impl WebTransport {
             state: WebState::Connecting,
             mcp_url: Some(fallback_mcp_url(&session_id)),
             incoming_jobs: VecDeque::new(),
+            incoming_bytes: 0,
             auth_requests: VecDeque::new(),
             clients: Vec::new(),
             oauth_clients: Vec::new(),
@@ -679,7 +691,9 @@ impl WebTransport {
     }
 
     pub fn drain_jobs(&mut self) -> Vec<Job> {
-        self.shared.lock().unwrap().incoming_jobs.drain(..).collect()
+        let mut state = self.shared.lock().unwrap();
+        state.incoming_bytes = 0;
+        state.incoming_jobs.drain(..).collect()
     }
 
     pub fn drain_auth_requests(&mut self) -> Vec<PendingAuth> {

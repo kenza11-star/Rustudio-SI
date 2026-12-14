@@ -2482,6 +2482,7 @@ impl Editor {
     pub fn script_tab_ui(&mut self, ui: &mut egui::Ui, r: Ref) {
         self.live_script_opened(r);
         self.live_draft_toolbar(ui,r);
+        self.mcp_script_marker(ui, r);
         let Some(_inst) = self.game.doc.dom.get_by_ref(r) else {
             ui.add_space(12.0);
             ui.label(RichText::new("This script is not in the DataModel being shown (it may belong to the edit copy while playing).").color(theme::text_dim()));

@@ -5835,7 +5835,7 @@ impl RustudioApp {
             return None;
         }
         let ctx = self.egui_ctx.clone()?;
-        let urgent = self.ed.mcp.has_urgent_work() || self.ed.mcp.has_work();
+        let urgent = self.ed.mcp.has_urgent_work();
         let interval = if urgent {
             if self.ed.app_suspended {
                 std::time::Duration::from_millis(25)
@@ -5843,20 +5843,24 @@ impl RustudioApp {
                 HIDDEN_MCP_INTERVAL
             }
         } else {
-            std::time::Duration::from_millis(200)
+            std::time::Duration::from_millis(500)
         };
         if !self.ed.app_suspended || urgent || now >= self.last_mcp_bg_tick + interval {
             self.last_mcp_bg_tick = now;
             self.ed.mcp_tick(&ctx);
+            #[cfg(target_os = "android")]
+            if self.ed.app_suspended {
+                self.ed.autosave_tick(&ctx);
+            }
         }
-        let has_work = self.ed.mcp.has_urgent_work() || self.ed.mcp.has_work();
+        let has_work = self.ed.mcp.has_urgent_work();
         if !self.ed.app_suspended {
             return has_work.then(|| now + HIDDEN_MCP_INTERVAL);
         }
         let next_interval = if has_work {
             std::time::Duration::from_millis(25)
         } else {
-            std::time::Duration::from_millis(200)
+            std::time::Duration::from_millis(500)
         };
         Some(self.last_mcp_bg_tick + next_interval)
     }
