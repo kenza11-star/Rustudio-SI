@@ -19,6 +19,7 @@ pub struct Observer {
     pub percent: Option<f64>,
     pub undo: Option<Undo>,
     markers: Vec<Marker>,
+    pub instant_cursor: bool,
 }
 
 pub struct Change {
@@ -48,6 +49,16 @@ struct Marker {
     who: String,
     gizmo: Option<Tool>,
     script_line: Option<usize>,
+    target: Option<glam::Vec3>,
+    origin: Option<glam::Vec3>,
+    tool: String,
+}
+
+// Presentation only: blend between two observed world positions. This never
+// moves a scene object, injects input, or invents another editor action.
+fn cursor_progress(seconds: f32) -> f32 {
+    let t = (seconds / 0.24).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 pub fn color(client: &str) -> Color32 {
@@ -145,6 +156,7 @@ impl Editor {
     pub(super) fn observe_before(&mut self, job: &Job, act: u64) -> Before {
         if let Some(a) = self.mcp.activity.iter_mut().find(|a| a.id == act) {
             a.executed = true;
+            a.background = self.app_suspended;
         }
         let doc = &self.game.doc;
         let paths = job.args["paths"]
@@ -266,6 +278,17 @@ impl Editor {
         }
         let gizmo = b.frame.and_then(|old| transform(old, frame(doc, r)?));
         let id = doc.id;
+        let target = frame(doc, r)
+            .map(|(cf, _)| rustudio_core::math::Xform::from_cframe(&cf).pos)
+            .filter(|p| p.is_finite());
+        let origin = b.frame
+            .map(|(cf, _)| rustudio_core::math::Xform::from_cframe(&cf).pos)
+            .filter(|p| p.is_finite() && Some(*p) != target)
+            .or_else(|| self.mcp.observer.markers.iter().rev()
+                .find(|m| m.doc == id && m.who == job.client
+                    && m.at.elapsed() < Duration::from_secs(3))
+                .and_then(|m| m.target))
+            .filter(|p| Some(*p) != target);
         self.mcp.observer.markers.retain(|m| {
             m.doc == id && m.who != job.client && m.at.elapsed() < Duration::from_secs(3)
         });
@@ -279,6 +302,9 @@ impl Editor {
             at: Instant::now(),
             gizmo,
             script_line,
+            target,
+            origin,
+            tool: job.tool.clone(),
         });
         if job.tool != "set_selection" {
             self.select(vec![r]);
@@ -338,19 +364,33 @@ impl Editor {
                 continue;
             };
             let c = color(&m.who);
+            let age = m.at.elapsed();
+            let progress = cursor_progress(age.as_secs_f32());
+            let cursor = if !self.mcp.observer.instant_cursor && progress < 1.0 {
+                if let Some(from) = m.origin.and_then(|v| self.game.cam.project(rect, v))
+                    .filter(|v| rect.contains(*v) && rect.contains(pos))
+                {
+                    p.ctx().request_repaint_after(Duration::from_millis(16));
+                    from + (pos - from) * progress
+                } else {
+                    pos
+                }
+            } else {
+                pos
+            };
             self.draw_box(&p, rect, &part.xf, part.size, Stroke::new(1.4, c));
             if let Some(tool) = m.gizmo {
                 self.mcp_gizmo(&p, rect, tool, part);
             }
             p.add(egui::Shape::convex_polygon(
-                vec![pos, pos + egui::vec2(5., 17.), pos + egui::vec2(16., 9.)],
+                vec![cursor, cursor + egui::vec2(5., 17.), cursor + egui::vec2(16., 9.)],
                 c,
                 Stroke::new(1., Color32::BLACK),
             ));
             p.text(
-                pos + egui::vec2(17., 9.),
+                cursor + egui::vec2(17., 9.),
                 egui::Align2::LEFT_CENTER,
-                &m.who,
+                format!("{} · {}", m.who, m.tool),
                 egui::FontId::proportional(13.),
                 c,
             );
@@ -361,6 +401,17 @@ impl Editor {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cursor_transition_is_bounded_and_finishes() {
+        use super::cursor_progress;
+        assert_eq!(cursor_progress(0.0), 0.0);
+        assert_eq!(cursor_progress(-1.0), 0.0);
+        assert_eq!(cursor_progress(0.12), 0.5);
+        assert_eq!(cursor_progress(0.24), 1.0);
+        assert_eq!(cursor_progress(9.0), 1.0);
+        assert!(cursor_progress(0.06) < cursor_progress(0.18));
+    }
+
     #[test]
     fn script_diffs_use_actual_lines() {
         assert_eq!(super::first_changed_line("a\nb", "a\nβ"), Some(2));

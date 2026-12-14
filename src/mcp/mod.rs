@@ -86,6 +86,7 @@ pub(crate) fn clip_text(s: &mut String, max: usize) {
 pub struct Activity {
     approval: Option<((u64,u64),bool)>,
     pub(crate) executed: bool,
+    pub(crate) background: bool,
     input_size: usize,
     pub(crate) change: Option<observe::Change>,
     pub id: u64,
@@ -727,6 +728,7 @@ impl Mcp {
         self.activity.push_front(Activity {
             approval: None,
             executed: false,
+            background: false,
             input_size,
             change: None,
             id,

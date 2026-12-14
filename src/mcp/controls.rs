@@ -40,6 +40,9 @@ impl Editor {
             });
         });
         ui.small("Only data operations run while minimized. Android can still end the session.");
+        if running && android_ffi::low_memory() {
+            ui.label("Low memory: minimized edits will be rejected before execution.");
+        }
         ui.add_space(8.);
         ui.collapsing("Permanent MCP gateway",|ui|{
             ui.label(super::gateway::ORIGIN);
@@ -165,7 +168,46 @@ impl Editor {
                 o.spectate,
                 egui::Checkbox::new(&mut o.follow, "Follow camera"),
             );
+            ui.add_enabled(
+                o.spectate,
+                egui::Checkbox::new(&mut o.instant_cursor, "Instant cursor (reduce motion)"),
+            );
         });
+        ui.separator();
+        ui.strong("Live operations");
+        let mut shown = 0;
+        let mut hidden = 0;
+        for a in self.mcp.activity.iter().filter(|a| a.ok.is_none()) {
+            if shown == 5 {
+                hidden += 1;
+                continue;
+            }
+            shown += 1;
+            let state = if a.executed {
+                "Running"
+            } else if a.approval.is_some() {
+                "Waiting approval"
+            } else {
+                "Queued"
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(color(&a.client), &a.client);
+                ui.label(&a.tool);
+                ui.small(format!("{state} · {:.1}s", a.started.elapsed().as_secs_f32()));
+            });
+        }
+        if shown == 0 {
+            ui.small("No outstanding MCP operations.");
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        if hidden > 0 {
+            ui.small(format!("+{hidden} more in the activity timeline"));
+        }
+        if let Some(a) = self.mcp.activity.iter().find(|a| a.background && a.ok.is_some()) {
+            ui.small(format!("Last background operation · {} · {} · {} · {}",
+                a.at, a.client, a.tool, if a.ok == Some(true) { "Completed" } else { "Failed" }));
+        }
         self.review_queue(ui);
         if !self.mcp.activity.is_empty() {
             ui.collapsing("Replay activity · view only", |ui| {

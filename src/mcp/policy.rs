@@ -42,6 +42,14 @@ mod tests {
         assert!(recoverable("get_tree", Some("a"), Some("a")));
     }
     #[test]
+    fn low_memory_restricts_only_minimized_writes() {
+        assert!(background_write_allowed(false, true, true));
+        assert!(background_write_allowed(true, false, true));
+        assert!(background_write_allowed(true, true, false));
+        assert!(!background_write_allowed(true, true, true));
+    }
+
+    #[test]
     fn strict_gateway_inputs() {
         assert!(valid_code(&"Z_2-".repeat(8)));
         assert!(!valid_code("abc"));
@@ -51,6 +59,10 @@ mod tests {
         assert!(!valid_endpoint("https://evil@a.loca.lt"));
         assert!(!valid_endpoint("http://a.loca.lt"));
     }
+}
+
+pub fn background_write_allowed(suspended: bool, write: bool, low_memory: bool) -> bool {
+    !(suspended && write && low_memory)
 }
 
 pub fn valid_stamp(admitted: (u64, u64), current: (u64, u64), write: bool) -> bool {
