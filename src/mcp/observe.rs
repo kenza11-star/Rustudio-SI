@@ -276,7 +276,7 @@ impl Editor {
         if doc.dom.get_by_ref(r).is_none() {
             return;
         }
-        let gizmo = b.frame.and_then(|old| transform(old, frame(doc, r)?));
+        let gizmo = b.frame.clone().and_then(|old| transform(old, frame(doc, r)?));
         let id = doc.id;
         let target = frame(doc, r)
             .map(|(cf, _)| rustudio_core::math::Xform::from_cframe(&cf).pos)
