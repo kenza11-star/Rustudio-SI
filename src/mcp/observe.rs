@@ -159,6 +159,10 @@ impl Editor {
             "get_properties"
                 | "get_source"
                 | "move_instance"
+                | "set_selection"
+                | "set_part_position"
+                | "set_part_orientation"
+                | "set_part_size"
                 | "set_properties"
                 | "set_source"
                 | "delete_instances"
@@ -178,7 +182,7 @@ impl Editor {
             .filter(|_| job.tool == "set_source" || job.args["properties"].get("Source").is_some())
             .and_then(|r| source(doc, r));
         let frame = first
-            .filter(|_| job.tool == "set_properties")
+            .filter(|_| job.tool == "set_properties" || job.tool.starts_with("set_part_"))
             .and_then(|r| frame(doc, r));
         Before {
             summary: summary(doc, &targets, &job.args),
@@ -205,6 +209,9 @@ impl Editor {
                 && matches!(
                     job.tool.as_str(),
                     "set_properties"
+                        | "set_part_position"
+                        | "set_part_orientation"
+                        | "set_part_size"
                         | "create_instance"
                         | "move_instance"
                         | "delete_instances"
@@ -273,7 +280,9 @@ impl Editor {
             gizmo,
             script_line,
         });
-        self.game.doc.selection = vec![r];
+        if job.tool != "set_selection" {
+            self.select(vec![r]);
+        }
         if let Some(line) = script_line {
             self.open_script.push(r);
             self.scripts.goto.insert(r, line);

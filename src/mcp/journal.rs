@@ -25,7 +25,25 @@ impl Record {
         let read = if super::policy::recoverable(tool, project.as_deref(), project.as_deref())
             && args.to_string().len() <= 4096
         {
-            Some(args.clone())
+            // Keep only the supported query fields. Clients sometimes add
+            // arbitrary metadata to arguments, including private credentials.
+            let mut query = serde_json::Map::new();
+            for field in [
+                "path",
+                "depth",
+                "class",
+                "name",
+                "offset",
+                "limit",
+                "properties",
+                "start_line",
+                "end_line",
+            ] {
+                if let Some(value) = args.get(field) {
+                    query.insert(field.to_string(), value.clone());
+                }
+            }
+            Some(Value::Object(query))
         } else {
             None
         };
@@ -115,6 +133,14 @@ mod tests {
         );
         assert!(!serde_json::to_string(&item).unwrap().contains("sensitive"));
         assert!(item.read.is_none());
+        let query = Record::new(
+            5,
+            "get_tree",
+            &serde_json::json!({"path":"Workspace","token":"do-not-save"}),
+            Some("project".into()),
+            2,
+        );
+        assert_eq!(query.read, Some(serde_json::json!({"path":"Workspace"})));
     }
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

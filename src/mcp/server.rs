@@ -521,6 +521,30 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn reverse_socket_rejects_local_token_and_only_accepts_its_own() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let shared = Arc::new(Mutex::new(Shared { token: "local-only".into(), require_token: false, ..Default::default() }));
+            let (tx, _rx) = channel();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                connection(stream, &tx, &shared, &AtomicBool::new(false), Some("reverse-only"));
+            }
+        });
+        for (key, status) in [("local-only", "401"), ("reverse-only", "200")] {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+            write!(stream, "POST /mcp HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{reply}");
+        }
+        worker.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn http_round_trip_with_token() {
         let shared = Arc::new(Mutex::new(Shared { token: "t0k".into(), require_token: true, ..Default::default() }));
         let mut server = Server::start(47100, 50, shared.clone()).unwrap();

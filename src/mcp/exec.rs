@@ -95,6 +95,9 @@ impl Editor {
             "profile_diff" => self.mcp_profile_diff(a).map(Into::into),
             "inspect_pixel" => self.mcp_inspect_pixel(a),
             "run_luau" => self.mcp_run_luau(a),
+            "get_selection" | "set_selection" | "clear_selection" => self.mcp_selection(tool,a).map(Into::into),
+            "set_part_position" | "set_part_orientation" | "set_part_size" =>
+                self.mcp_writable().and_then(|_| self.mcp_transform(tool,a)).map(Into::into),
             "set_properties" => self.mcp_writable().and_then(|_| self.mcp_set_properties(a)).map(Into::into),
             "set_source" => self.mcp_writable().and_then(|_| self.mcp_set_source(a)).map(Into::into),
             "create_instance" => self.mcp_writable().and_then(|_| self.mcp_create(a)).map(Into::into),
@@ -697,6 +700,59 @@ impl Editor {
         } else {
             Err(format!("Nothing was changed. {}", errors.join("; ")))
         }
+    }
+
+    fn mcp_selection(&mut self, tool: &str, args: &J) -> R<ToolResult> {
+        if tool != "get_selection" {
+            self.mcp_writable()?;
+            let mut refs = Vec::new();
+            if tool == "set_selection" {
+                let paths = args["paths"].as_array().ok_or("Expected an array of paths")?;
+                if paths.len() > 256 { return Err("Select at most 256 instances per call".into()); }
+                for path in paths {
+                    let r = self.mcp_resolve(path.as_str().ok_or("Expected a path string")?)?;
+                    if !refs.contains(&r) { refs.push(r); }
+                }
+            }
+            self.select(refs);
+        }
+        let doc = &self.game.doc;
+        let items: Vec<_> = doc.selection.iter().take(256)
+            .map(|&r| json!({"id":tree::id(r), "path":tree::path(doc,r)})).collect();
+        Ok(ToolResult::json(&json!({"selection":items, "total":doc.selection.len()})))
+    }
+
+    fn mcp_transform(&mut self, tool: &str, args: &J) -> R<ToolResult> {
+        use rustudio_core::math::{rv3, Xform};
+        let r = self.mcp_resolve(req(args,"path")?)?;
+        let doc = &mut self.game.doc;
+        let class = doc.class_of(r).ok_or("Instance missing")?;
+        if !rustudio_core::doc::is_a(class.as_str(), "BasePart") {
+            return Err("The target must be a BasePart".into());
+        }
+        let key = tool.strip_prefix("set_part_").ok_or("Unknown transform")?;
+        let xyz: [f32;3] = serde_json::from_value(args[key].clone())
+            .map_err(|_| format!("{key} needs exactly three numbers"))?;
+        let value = glam::Vec3::from_array(xyz);
+        if !value.is_finite() {return Err("Expected finite coordinates".into());}
+        let (prop, next) = if key == "size" {
+            if value.min_element() <= 0.0 {return Err("Size must be positive".into());}
+            ("Size", Variant::Vector3(rv3(value)))
+        } else {
+            let Some(Variant::CFrame(mut cf)) = doc.prop(r, "CFrame") else {
+                return Err("Part has no CFrame".into());
+            };
+            match key {
+                "position" => cf.position = rv3(value),
+                "orientation" => cf = Xform::from_orientation_deg(Xform::from_cframe(&cf).pos, value).to_cframe(),
+                _ => return Err("Unknown transform".into()),
+            }
+            ("CFrame", Variant::CFrame(cf))
+        };
+        doc.set_props("Transform part (MCP)", vec![(r, ustr(prop), next)], None);
+        let actual = doc.prop(r,prop).ok_or("Could not read the resulting transform")?;
+        Ok(ToolResult::json(&json!({"id":tree::id(r),"path":tree::path(doc,r),
+            "property":prop,"value":tree::value_json(class.as_str(),prop,&actual)})))
     }
 
     fn mcp_set_properties(&mut self, a: &J) -> R<ToolResult> {

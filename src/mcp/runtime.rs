@@ -332,6 +332,67 @@ mod tests {
     }
 
     #[test]
+    fn native_transforms_preserve_unrelated_axes_and_selection_is_atomic() {
+        let ctx = egui::Context::default();
+        let mut app = editor(&ctx);
+        let ed = &mut app.ed;
+        let ws = ed.game.doc.workspace().unwrap();
+        let part = ed.game.doc.insert(
+            ws,
+            rbx_dom_weak::InstanceBuilder::new("Part").with_name("Target"),
+        );
+        let mut call = |tool: &str, args| {
+            let rx = submit(ed, tool, args);
+            ed.pump(&ctx);
+            rx.try_recv().unwrap()
+        };
+        assert!(
+            !call(
+                "set_part_position",
+                json!({"path":"Workspace.Target","position":[3,4,5]})
+            )
+            .is_error
+        );
+        assert!(
+            !call(
+                "set_part_orientation",
+                json!({"path":"Workspace.Target","orientation":[0,90,0]})
+            )
+            .is_error
+        );
+        assert!(
+            !call(
+                "set_part_size",
+                json!({"path":"Workspace.Target","size":[2,6,8]})
+            )
+            .is_error
+        );
+        assert!(
+            call(
+                "set_part_size",
+                json!({"path":"Workspace.Target","size":[0,1,1]})
+            )
+            .is_error
+        );
+        assert!(!call("set_selection", json!({"paths":["Workspace.Target"]})).is_error);
+        assert!(call("set_selection", json!({"paths":["Workspace","Missing"]})).is_error);
+        assert_eq!(ed.game.doc.selection, vec![part]);
+        let Some(rbx_dom_weak::types::Variant::CFrame(cf)) = ed.game.doc.prop(part, "CFrame")
+        else {
+            panic!()
+        };
+        let xf = rustudio_core::math::Xform::from_cframe(&cf);
+        assert_eq!(xf.pos, glam::Vec3::new(3., 4., 5.));
+        assert!((xf.orientation_deg().y - 90.).abs() < 0.001);
+        assert_eq!(
+            ed.game.doc.prop(part, "Size"),
+            Some(rbx_dom_weak::types::Variant::Vector3(
+                rbx_dom_weak::types::Vector3::new(2., 6., 8.)
+            ))
+        );
+    }
+
+    #[test]
     fn stale_approval_and_revoked_permissions_are_checked_at_dispatch() {
         let ctx = egui::Context::default();
         let mut app = editor(&ctx);
