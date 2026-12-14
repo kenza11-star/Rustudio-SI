@@ -12671,6 +12671,9 @@ impl Editor {
 
                                         ui.add_space(4.0);
                                         section_hdr(ui, "ORIENTATION");
+                                        if cfg!(target_os = "android") {
+                                            ui.label("Landscape only");
+                                        } else {
                                         let cur_ori = android_bridge::orientation_mode();
                                         let mut rot_locked = cur_ori == 3;
                                         if menu_toggle(ui, inner_w, "Rotation Lock", &mut rot_locked, t_rot_lock) {
@@ -12706,6 +12709,7 @@ impl Editor {
                                             }
                                         });
 
+                                        }
                                         ui.add_space(4.0);
                                         section_hdr(ui, "3D RESOLUTION");
                                         let cur_res = rustudio_core::rustudio_settings::performance_value("resolution");

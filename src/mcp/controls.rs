@@ -166,8 +166,33 @@ impl Editor {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
+    pub(super) fn mcp_recovery_status(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Save & recovery");
+        let enabled = self.autosave.enabled && crate::studio_settings::auto_recovery_enabled();
+        let status = if !enabled { "Off".into() }
+            else if self.autosave.is_saving() { "Saving recovery snapshot".into() }
+            else if let Some(age) = self.autosave.last_snapshot_age() {
+                format!("Last successful snapshot · {}s ago", age.as_secs())
+            } else { "No successful snapshot recorded in this session".into() };
+        ui.label(status);
+        if let Some(error) = self.autosave.last_snapshot_error() { ui.small(error); }
+        if enabled {
+            ui.small(format!("Auto-recovery interval: {}s", crate::autosave::autosave_interval().as_secs()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(enabled && !self.autosave.is_saving(), egui::Button::new("Save recovery now")).clicked() {
+                self.trigger_autosave_now();
+            }
+            if ui.button("Auto Saves").clicked() { self.autosave.open_browser(); }
+        });
+        ui.small("Recovery snapshots are local; they do not publish to Roblox.");
+        ui.separator();
+    }
+
     pub(super) fn control_center(&mut self, ui: &mut egui::Ui) {
         self.metrics(ui);
+        if let Some(status) = self.autosave.status_badge() { ui.small(status); }
         ui.strong("Connected sessions");
         let clients = self.mcp.clients();
         if clients.is_empty() { ui.small("No recent MCP clients."); }

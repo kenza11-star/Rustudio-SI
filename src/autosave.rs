@@ -270,6 +270,15 @@ impl AutoSaveState {
         None
     }
 
+    /// Time since the latest successful local recovery snapshot.
+    pub(crate) fn last_snapshot_age(&self) -> Option<Duration> {
+        self.last_autosave_at.map(|at| at.elapsed())
+    }
+
+    pub(crate) fn last_snapshot_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
     /// Refreshes the in-app Auto Saves browser list from disk.
     pub fn refresh_browser(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]

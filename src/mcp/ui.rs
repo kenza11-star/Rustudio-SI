@@ -56,7 +56,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Settings, Tab::Permissions, Tab::Connect, Tab::Activity];
+    pub const ALL: [Tab; 4] = [Tab::Activity, Tab::Connect, Tab::Settings, Tab::Permissions];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -401,7 +401,9 @@ impl Editor {
             let mut want_close = false;
             let mut no_scroll_rects: Vec<Rect> = Vec::new();
             let mut body_top_y: Option<f32> = None;
-            let mut win = egui::Window::new("MCP Server")
+            let active = self.mcp.activity.iter().filter(|a| a.ok.is_none()).count();
+            let title = if active > 0 { format!("MCP · {active} active") } else { "MCP Server".into() };
+            let mut win = egui::Window::new(title)
                 .id(egui::Id::new("mcp_panel"))
                 .order(egui::Order::Foreground)
                 .open(&mut open)
@@ -694,6 +696,11 @@ impl Editor {
     fn mcp_draw_footer(&mut self, ui: &mut egui::Ui, narrow: bool, want_close: &mut bool) {
         let (col, _, text) = self.mcp_status_badge();
         let touch_sized = mcp_touch_sized(narrow);
+        #[cfg(target_os = "android")]
+        let permanent = self.mcp.settings.gateway_enabled && self.mcp.settings.require_token
+            && super::policy::valid_code(&self.mcp.settings.gateway_code);
+        #[cfg(not(target_os = "android"))]
+        let permanent = false;
         // Lay out action buttons right-to-left first so long status text on
         // narrow mobile screens never pushes Copy URL / Done off-screen.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -706,6 +713,8 @@ impl Editor {
                 "Copied!"
             } else if self.mcp.tab == Tab::Connect {
                 "Copy JSON"
+            } else if permanent {
+                "Copy MCP"
             } else {
                 "Copy URL"
             };
@@ -715,6 +724,10 @@ impl Editor {
                     let token = self.mcp.settings.require_token.then_some(self.mcp.settings.token.as_str());
                     copy_text(ui.ctx(), snippets(&url, token).json_http);
                 } else {
+                    #[cfg(target_os = "android")]
+                    let url = if permanent {
+                        format!("{}/api/mcp/{}", super::gateway::ORIGIN, self.mcp.settings.gateway_code)
+                    } else { url };
                     copy_text(ui.ctx(), url);
                 }
                 mark_copied(ui.ctx(), copy_key);
@@ -783,6 +796,7 @@ impl Editor {
 
         #[cfg(target_os = "android")]
         self.android_controls(ui, &mut changed);
+        self.mcp_recovery_status(ui);
         section_heading(ui, "Transport");
         ui.add_space(8.0);
         setting_row(ui, narrow, "Protocol", |ui| {

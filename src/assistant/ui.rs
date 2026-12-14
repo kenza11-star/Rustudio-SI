@@ -546,6 +546,7 @@ impl Editor {
 
     /// Measured width of [`Self::assistant_top_button`].
     pub fn assistant_top_button_width(&self, ui: &egui::Ui, compact: bool) -> f32 {
+        if cfg!(target_os = "android") { return 0.0; }
         if compact {
             return 24.0;
         }
@@ -557,6 +558,7 @@ impl Editor {
 
     /// Top-bar button beside File Sync & MCP.
     pub fn assistant_top_button(&mut self, ui: &mut egui::Ui, compact: bool) {
+        if cfg!(target_os = "android") { return; }
         let open = self.ui.panels_open.contains("AI Assistant");
         let (col, tip) = self.assistant_status_dot();
         let galley = (!compact).then(|| {

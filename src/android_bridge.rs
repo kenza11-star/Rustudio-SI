@@ -615,7 +615,7 @@ pub fn sync_web_text_rects(single_tap: &[[f32; 4]], double_tap: &[[f32; 4]]) {
 }
 
 pub fn set_orientation(mode: u8) {
-    let clamped = mode.min(3);
+    let clamped = if cfg!(target_os = "android") { 1 } else { mode.min(3) };
     ORIENTATION_MODE.store(clamped, Ordering::Relaxed);
     #[cfg(target_os = "ios")]
     rustudio_core::ios_ffi::set_orientation(clamped);
@@ -624,7 +624,7 @@ pub fn set_orientation(mode: u8) {
 }
 
 pub fn orientation_mode() -> u8 {
-    ORIENTATION_MODE.load(Ordering::Relaxed)
+    if cfg!(target_os = "android") { 1 } else { ORIENTATION_MODE.load(Ordering::Relaxed) }
 }
 
 pub fn orientation_label(mode: u8) -> &'static str {

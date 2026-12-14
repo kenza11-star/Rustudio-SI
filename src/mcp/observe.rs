@@ -306,16 +306,22 @@ impl Editor {
             origin,
             tool: job.tool.clone(),
         });
-        if job.tool != "set_selection" {
-            self.select(vec![r]);
-        }
-        if let Some(line) = script_line {
-            self.open_script.push(r);
-            self.scripts.goto.insert(r, line);
-        } else if self.mcp.observer.follow {
-            self.game.scene.sync(&mut self.game.doc);
-            if let Some(p) = self.game.scene.get(r) {
-                self.game.cam.frame(p.xf.pos, p.size.length() * 0.5);
+        // Spectating is passive unless camera follow is explicitly enabled.
+        // Never steal navigation while a touch is actively moving the editor.
+        let navigating = self.mobile_ui.joystick_active
+            || self.mobile_ui.joystick_touch.is_some()
+            || self.mobile_ui.altitude_touch.is_some()
+            || self.mobile_ui.look_touch.is_some();
+        if self.mcp.observer.follow && !navigating {
+            if job.tool != "set_selection" { self.select(vec![r]); }
+            if let Some(line) = script_line {
+                self.open_script.push(r);
+                self.scripts.goto.insert(r, line);
+            } else {
+                self.game.scene.sync(&mut self.game.doc);
+                if let Some(p) = self.game.scene.get(r) {
+                    self.game.cam.frame(p.xf.pos, p.size.length() * 0.5);
+                }
             }
         }
     }

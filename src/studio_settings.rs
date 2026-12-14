@@ -791,6 +791,7 @@ impl Dialog {
     }
 
     fn matches_opt(&self, o: &rustudio_core::rustudio_settings::Opt) -> bool {
+        if cfg!(target_os = "android") && o.key == "rotation_lock" { return false; }
         let q = self.search.trim().to_lowercase();
         q.is_empty()
             || (o.key == "resolution" && "quality preset".contains(&q))

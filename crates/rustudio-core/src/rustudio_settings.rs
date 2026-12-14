@@ -1530,7 +1530,7 @@ pub fn rotation_lock_mode_to_id(mode: u8) -> &'static str {
 
 /// Active rotation lock setting id (`RUSTUDIO_ROTATION_LOCK` > saved > `"auto"`).
 pub fn rotation_lock_id() -> &'static str {
-    performance_value("rotation_lock")
+    if cfg!(target_os = "android") { "landscape" } else { performance_value("rotation_lock") }
 }
 
 /// Active orientation / rotation lock mode (`0` = Auto, `1` = Landscape, `2` = Portrait, `3` = Locked).
@@ -1545,6 +1545,7 @@ pub fn has_saved_rotation_lock() -> bool {
 
 /// Persists the orientation / rotation lock mode (`0..=3`) and flushes to disk.
 pub fn set_rotation_lock_mode(mode: u8) {
+    let mode = if cfg!(target_os = "android") { 1 } else { mode };
     set_choice("rotation_lock", rotation_lock_mode_to_id(mode), "auto");
     flush();
 }
