@@ -17,9 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// GitHub's latest release: never a draft or a pre-release, so a stable
 /// build is only ever offered stable releases.
 const FEED: &str = "https://api.github.com/repos/rustudio-org/rustudio/releases/latest";
-/// Android early-release beta manifest hosted on web.rustudio.org.
+/// Android update manifest published by this distribution.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-const ANDROID_FEED: &str = "https://github.com/kenza11-star/Rustudio-Enhanced/releases/latest/download/latest.json";
+const ANDROID_FEED: &str = "https://github.com/kenza11-star/Rustudio-SI/releases/latest/download/latest.json";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone)]
