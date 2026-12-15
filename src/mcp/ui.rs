@@ -715,7 +715,8 @@ impl Editor {
         let touch_sized = mcp_touch_sized(narrow);
         #[cfg(target_os = "android")]
         let permanent = self.mcp.settings.gateway_enabled && self.mcp.settings.require_token
-            && super::policy::valid_code(&self.mcp.settings.gateway_code);
+            && super::policy::valid_code(&self.mcp.settings.gateway_code)
+            && super::policy::valid_gateway_origin(&self.mcp.settings.gateway_origin);
         #[cfg(not(target_os = "android"))]
         let permanent = false;
         // Lay out action buttons right-to-left first so long status text on
@@ -744,7 +745,7 @@ impl Editor {
                 } else {
                     #[cfg(target_os = "android")]
                     let url = if permanent {
-                        format!("{}/api/mcp/{}", super::gateway::ORIGIN, self.mcp.settings.gateway_code)
+                        format!("{}/api/mcp/{}", self.mcp.settings.gateway_origin.trim_end_matches('/'), self.mcp.settings.gateway_code)
                     } else { url };
                     copy_text(ui.ctx(), url);
                 }
@@ -1054,7 +1055,7 @@ impl Editor {
     fn mcp_connect_ui(&mut self, ui: &mut egui::Ui, touch_sized: bool) {
         if cfg!(target_os = "android") {
             ui.strong("Kyn-X permanent MCP");
-            ui.label(super::policy::OWNED_GATEWAY_ORIGIN);
+            ui.label(&self.mcp.settings.gateway_origin);
             ui.small("Copy your private URL into Claude, ChatGPT or Codex once. Reuse it after tunnel changes.");
             if let Some(url) = self.mcp.url() {
                 if primary_btn(ui, "Copy MCP URL", 130.0, touch_sized).clicked() {

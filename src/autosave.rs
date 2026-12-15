@@ -352,16 +352,16 @@ impl AutoSaveState {
                 self.active_entry = None;
                 self.last_autosaved_rev = None;
                 self.dirty_since = Some(Instant::now());
-                return;
+            } else {
+                meta.pid = std::process::id();
+                meta.revision = doc_rev;
+                meta.dismissed = false;
+                let mp = meta_path(&self.root, &meta.id);
+                if let Ok(json) = serde_json::to_vec_pretty(&meta) {
+                    let _ = atomic_write_file(&mp, &json);
+                }
+                self.active_entry = Some(meta);
             }
-            meta.pid = std::process::id();
-            meta.revision = doc_rev;
-            meta.dismissed = false;
-            let mp = meta_path(&self.root, &meta.id);
-            if let Ok(json) = serde_json::to_vec_pretty(&meta) {
-                let _ = atomic_write_file(&mp, &json);
-            }
-            self.active_entry = Some(meta);
         }
 
         self.pending_recoveries.retain(|e| e.data_path != entry.data_path);
@@ -476,7 +476,10 @@ impl Editor {
             }
             if disconnected {
                 self.autosave.in_flight = None;
+                self.autosave.last_error = Some("Recovery worker ended without a result".into());
                 self.autosave.dirty_since = Some(Instant::now());
+                #[cfg(target_os = "android")]
+                self.mcp.checkpoint_failed();
             }
             if let Some(outcome) = finished {
                 if let Some(mut job) = self.autosave.in_flight.take() {
@@ -524,6 +527,8 @@ impl Editor {
                             self.warn(format!("Auto-Recovery save failed: {err}"));
                             self.autosave.last_error = Some(err);
                             self.autosave.dirty_since = Some(Instant::now());
+                            #[cfg(target_os = "android")]
+                            self.mcp.checkpoint_failed();
                         }
                     }
                 }
@@ -600,7 +605,12 @@ impl Editor {
                 if self.drag.is_none() && self.pinch_scale.is_none() {
                     self.start_autosave_job();
                     #[cfg(target_os = "android")]
-                    self.mcp.checkpoint_started();
+                    if self.autosave.in_flight.is_some() {
+                        self.mcp.checkpoint_started();
+                    } else {
+                        self.mcp.checkpoint_failed();
+                        ctx.request_repaint_after(Duration::from_secs(10));
+                    }
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
@@ -1787,7 +1797,7 @@ fn write_autosave_bytes(
 }
 
 // A hard link preserves the prior inode across atomic replacement without
-// copying a second large place into RAM on suspend. The two older revisions
+// copying a second large place into RAM on suspend. The five older revisions
 // use the existing Auto Saves browser and its dismissed-entry retention.
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 fn archive_previous(data: &Path, metadata: &Path, next: &RecoveryMeta) -> Result<(), String> {
@@ -1814,7 +1824,7 @@ fn archive_previous(data: &Path, metadata: &Path, next: &RecoveryMeta) -> Result
         }
     }
     versions.sort_unstable_by(|a,b|b.cmp(a));
-    for (_,id) in versions.into_iter().skip(2) {
+    for (_,id) in versions.into_iter().skip(5) {
         let _ = std::fs::remove_file(root.join(format!("{id}.{ext}")));
         let _ = std::fs::remove_file(meta_path(root, &id));
     }
@@ -2231,7 +2241,7 @@ mod tests {
     }
 
     #[test]
-    fn two_prior_versions_survive_atomic_replacement() {
+    fn five_prior_versions_survive_atomic_replacement() {
         let dir = temp_dir("versions");
         let mut meta = RecoveryMeta {
             version: META_VERSION, id: "editing".into(), pid: std::process::id(),
@@ -2241,18 +2251,18 @@ mod tests {
         };
         let data = dir.join(&meta.file_name);
         let sidecar = meta_path(&dir, &meta.id);
-        for n in 1..=4 {
+        for n in 1..=7 {
             meta.revision = n;
             archive_previous(&data, &sidecar, &meta).unwrap();
             atomic_write_file(&data, &[n as u8]).unwrap();
             atomic_write_file(&sidecar, &serde_json::to_vec(&meta).unwrap()).unwrap();
         }
-        assert_eq!(std::fs::read(&data).unwrap(), vec![4]);
+        assert_eq!(std::fs::read(&data).unwrap(), vec![7]);
         assert!(!dir.join("version-editing-1.rbxl").exists());
-        for n in [2,3] {
+        for n in [2,3,4,5,6] {
             assert_eq!(std::fs::read(dir.join(format!("version-editing-{n}.rbxl"))).unwrap(), vec![n]);
         }
-        assert_eq!(scan_and_clean_dir(&dir,None).iter().filter(|e|e.dismissed).count(),2);
+        assert_eq!(scan_and_clean_dir(&dir,None).iter().filter(|e|e.dismissed).count(),5);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

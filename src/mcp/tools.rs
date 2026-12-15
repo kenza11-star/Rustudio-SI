@@ -286,6 +286,13 @@ pub fn find(name: &str) -> Option<&'static ToolDef> {
 
 /// The `tools/list` entries.
 pub fn list() -> Vec<J> {
+    // The catalog depends only on the compiled target. Permission checks
+    // remain per call; no user or project data is cached here.
+    static SCHEMAS: std::sync::OnceLock<Vec<J>> = std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(build_list).clone()
+}
+
+fn build_list() -> Vec<J> {
     TOOLS
         .iter()
         .filter(|t| available_on_target(t.name))
@@ -312,6 +319,14 @@ pub fn list() -> Vec<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_schemas_are_independent_of_caller_mutations() {
+        let original = list();
+        let mut changed = list();
+        changed.clear();
+        assert_eq!(list(), original);
+    }
 
     #[test]
     fn every_schema_parses_and_names_are_unique() {

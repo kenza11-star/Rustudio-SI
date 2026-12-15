@@ -993,6 +993,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let ws_url = format!("ws://{addr}/__mcp_ws");
 
+        // The mock must stay alive until the recovered connection has been
+        // observed. Reading a single arbitrary frame can return early and
+        // race the assertions on the client thread.
+        let (observed_tx, observed_rx) = std::sync::mpsc::channel::<()>();
         let server = thread::spawn(move || {
             // Connection 1: accepts register, then silently black-holes the resume ping
             // (simulating a half-open mobile TCP socket after NAT/Doze timeout).
@@ -1046,7 +1050,9 @@ mod tests {
                 .into(),
             ))
             .unwrap();
-            let _ = ws2.read();
+            observed_rx.recv_timeout(Duration::from_secs(10))
+                .expect("client did not observe recovered connection");
+            let _ = ws2.close(None);
             drop(ws1);
         });
 
@@ -1071,11 +1077,18 @@ mod tests {
         }
         assert_eq!(t.state(), WebState::Connected);
         t.on_resumed();
-        while Instant::now() < deadline && t.clients().is_empty() {
+        let recovered_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < recovered_deadline {
+            if t.state() == WebState::Connected
+                && t.clients().iter().any(|c| c.name == "Recovered")
+            {
+                break;
+            }
             thread::sleep(Duration::from_millis(15));
         }
         assert_eq!(t.state(), WebState::Connected);
         assert_eq!(t.clients()[0].name, "Recovered");
+        observed_tx.send(()).unwrap();
         drop(t);
         server.join().unwrap();
     }

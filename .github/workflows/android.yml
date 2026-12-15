@@ -1,8 +1,7 @@
 name: Android APK
 
-# Manual builds remain available. A change to this workflow on the upgrade branch
-# also starts one ARM64 preview build, without requiring release-signing secrets.
-# Build 3: owned gateway only; validate the exact commit before packaging.
+# MCP-only build: deterministic reconnect regression; stable signing required
+# for automatic builds. Debug previews require explicit manual selection.
 on:
   push:
     branches: [enhanced-live-runtime-v2]
@@ -13,6 +12,10 @@ on:
         description: Publish a signed release from main (requires Android signing secrets)
         type: boolean
         default: false
+      stable_signing:
+        description: Use the existing permanent signing key for in-place updates
+        type: boolean
+        default: true
       abi:
         description: Target ABI (arm64-v8a for 64-bit devices, armeabi-v7a for 32-bit ARM devices, x86_64 for emulator, universal for arm64+x86_64)
         required: false
@@ -48,7 +51,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev haproxy
       - run: node --test scripts/mcp-relay.test.mjs scripts/mcp-split.test.mjs
       - run: |
-          cargo test --locked -p rustudio --lib -- mcp:: autosave:: native_loop::
+          cargo test --locked -p rustudio --lib -- mcp:: autosave:: native_loop:: update::
   android-build:
     needs: regression
     timeout-minutes: 100
@@ -79,14 +82,18 @@ jobs:
 
       - name: Build Android APK
         env:
-          SIGNED: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
-          SIGNING_KEY: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_PASS || '' }}
-          ANDROID_KEY_PASS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEY_PASS || '' }}
-          ANDROID_KEY_ALIAS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEY_ALIAS || '' }}
+          SIGNED: ${{ github.event_name == 'push' || inputs.stable_signing || inputs.publish }}
+          SIGNING_KEY: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_PASS || '' }}
+          ANDROID_KEY_PASS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_PASS || '' }}
+          ANDROID_KEY_ALIAS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_ALIAS || '' }}
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018"
+          if [[ "${{ inputs.publish }}" == true && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Publish only from main" >&2
+            exit 1
+          fi
           if [[ "$SIGNED" == true ]]; then
             umask 077
             export ANDROID_KEYSTORE="$RUNNER_TEMP/enhanced.jks"
@@ -94,9 +101,6 @@ jobs:
             printf '%s' "${SIGNING_KEY:?Missing signing key}" | base64 --decode > "$ANDROID_KEYSTORE"
             unset SIGNING_KEY
             export ANDROID_VERSION_CODE=$((1200000 + GITHUB_RUN_NUMBER))
-          elif [[ "${{ inputs.publish }}" == true ]]; then
-            echo "Publish only from main" >&2
-            exit 1
           fi
           if [[ "$SIGNED" != true ]]; then
             export ANDROID_VERSION_NAME_SUFFIX="-si.${GITHUB_RUN_NUMBER}"

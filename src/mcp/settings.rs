@@ -132,6 +132,7 @@ impl Groups {
 #[serde(default)]
 pub struct McpSettings {
     pub gateway_code: String,
+    pub gateway_origin: String,
     pub gateway_enabled: bool,
     pub enabled: bool,
     pub port: u16,
@@ -148,6 +149,7 @@ impl Default for McpSettings {
     fn default() -> Self {
         McpSettings {
             gateway_code: String::new(),
+            gateway_origin: super::policy::OWNED_GATEWAY_ORIGIN.into(),
             gateway_enabled: false,
             enabled: false,
             port: DEFAULT_PORT,
