@@ -152,6 +152,8 @@ impl Editor {
                 self.mcp.runtime.taken = true;
                 self.mcp.runtime.paused = true;
                 self.mcp.observer.spectate = false;
+                self.mcp.observer.set_cursor_enabled(false);
+                self.mcp.observer.clear_markers();
                 self.mcp.allow_all = false;
                 self.mcp
                     .reject_queue("The user took control. This operation did not run.");
@@ -180,6 +182,10 @@ impl Editor {
         }
         ui.horizontal_wrapped(|ui| {
             let o = &mut self.mcp.observer;
+            let mut cursor = o.cursor_enabled;
+            if ui.checkbox(&mut cursor, "AI Control Cursor").changed() {
+                o.set_cursor_enabled(cursor);
+            }
             ui.checkbox(&mut o.spectate, "Spectate selections and edits");
             ui.add_enabled(
                 o.spectate,

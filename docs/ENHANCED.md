@@ -65,3 +65,7 @@ On a spare copy, check the original editing tools, open/save, undo, scripts and 
 - Reject new remote calls while interrupted journal records or errors remain unresolved. Local recovery review remains available.
 - Failed Auto-Recovery worker starts or writes retain a pending checkpoint for retry, and historical recovery entries clear the prompt without becoming writable history slots.
 - Regression tests added for recovery admission and history adoption; Android device validation and native CI required before release.
+
+### AI Control Cursor
+
+MCP → Activity → AI Control Cursor enables a paint-only viewport overlay, independent of Spectate and Follow camera. Each resolved client target receives a colored cursor with its client name and real MCP tool name. Consecutive resolved parts from the same client interpolate for 300 ms between their projected positions; this is a visualization of observed calls, not a remote mouse trajectory. Targets remain visible for up to five seconds. The overlay does not select instances or move the camera unless the separate Spectate option is enabled. Opaque calls without a resolved target remain in the activity list; no fake positions are generated. Script edits with an identified first changed line retain the script marker. Take Over hides the cursor and transport shutdown clears markers. The toggle is per editor session and defaults off. Native regression tests cover interpolation endpoints and independent toggle state. Device testing remains required.

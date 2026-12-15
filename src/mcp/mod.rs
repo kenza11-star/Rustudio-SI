@@ -679,6 +679,7 @@ impl Mcp {
     }
 
     fn stop_server(&mut self) {
+        self.observer.clear_markers();
         #[cfg(target_os = "android")]
         { self.gateway = None; }
         self.reject_queue("Server stopped before this operation ran.");

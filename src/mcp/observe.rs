@@ -12,6 +12,7 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub struct Observer {
+    pub cursor_enabled: bool,
     pub spectate: bool,
     pub follow: bool,
     pub replay: Option<u64>,
@@ -48,6 +49,32 @@ struct Marker {
     who: String,
     gizmo: Option<Tool>,
     script_line: Option<usize>,
+    previous: Option<Ref>,
+    tool: String,
+}
+
+const CURSOR_MOVE_SECONDS: f32 = 0.3;
+const MARKER_VISIBLE: Duration = Duration::from_secs(5);
+const MARKER_HISTORY: Duration = Duration::from_secs(30);
+
+impl Observer {
+    pub(super) fn set_cursor_enabled(&mut self, enabled: bool) {
+        if self.cursor_enabled != enabled {
+            self.cursor_enabled = enabled;
+            self.markers.clear();
+        }
+    }
+
+    pub(super) fn clear_markers(&mut self) {
+        self.markers.clear();
+    }
+}
+
+// Interpolate only between observed targets. Never synthesize editor input.
+fn cursor_position(from: egui::Pos2, to: egui::Pos2, elapsed: f32) -> egui::Pos2 {
+    let t = (elapsed / CURSOR_MOVE_SECONDS).clamp(0.0, 1.0);
+    let eased = t * t * (3.0 - 2.0 * t);
+    from + (to - from) * eased
 }
 
 pub fn color(client: &str) -> Color32 {
@@ -254,7 +281,7 @@ impl Editor {
             });
         }
         if self.app_suspended
-            || !self.mcp.observer.spectate
+            || !(self.mcp.observer.spectate || self.mcp.observer.cursor_enabled)
             || self.mcp.runtime.taken
             || self.drag.is_some()
             || self.game.play.is_some()
@@ -266,8 +293,11 @@ impl Editor {
         }
         let gizmo = b.frame.and_then(|old| transform(old, frame(doc, r)?));
         let id = doc.id;
+        let previous = self.mcp.observer.markers.iter().find(|m| {
+            m.doc == id && m.who == job.client && m.at.elapsed() < MARKER_HISTORY
+        }).map(|m| m.r).filter(|old| *old != r);
         self.mcp.observer.markers.retain(|m| {
-            m.doc == id && m.who != job.client && m.at.elapsed() < Duration::from_secs(3)
+            m.doc == id && m.who != job.client && m.at.elapsed() < MARKER_HISTORY
         });
         if self.mcp.observer.markers.len() >= 8 {
             self.mcp.observer.markers.remove(0);
@@ -279,7 +309,13 @@ impl Editor {
             at: Instant::now(),
             gizmo,
             script_line,
+            previous,
+            tool: job.tool.clone(),
         });
+        // The cursor-only mode never selects objects or moves the camera.
+        if !self.mcp.observer.spectate {
+            return;
+        }
         if job.tool != "set_selection" {
             self.select(vec![r]);
         }
@@ -308,27 +344,28 @@ impl Editor {
         .then_some(u.act)
     }
     pub(crate) fn mcp_script_marker(&self, ui: &mut egui::Ui, r: Ref) {
-        if !self.mcp.observer.spectate {
+        if !(self.mcp.observer.spectate || self.mcp.observer.cursor_enabled) {
             return;
         }
         for m in &self.mcp.observer.markers {
-            if m.r == r && m.doc == self.game.doc.id && m.at.elapsed() < Duration::from_secs(3) {
+            if m.r == r && m.doc == self.game.doc.id && m.at.elapsed() < MARKER_VISIBLE {
                 if let Some(line) = m.script_line {
                     ui.colored_label(color(&m.who), format!("{} edited from line {line}", m.who));
                     ui.ctx().request_repaint_after(
-                        Duration::from_secs(3).saturating_sub(m.at.elapsed()),
+                        MARKER_VISIBLE.saturating_sub(m.at.elapsed()),
                     );
                 }
             }
         }
     }
     pub(crate) fn mcp_markers(&self, painter: &egui::Painter, rect: egui::Rect) {
-        if !self.mcp.observer.spectate || self.game.play.is_some() {
+        if !(self.mcp.observer.spectate || self.mcp.observer.cursor_enabled)
+            || self.game.play.is_some() || self.mcp.runtime.taken {
             return;
         }
         let p = painter.with_clip_rect(rect);
         for m in &self.mcp.observer.markers {
-            if m.doc != self.game.doc.id || m.at.elapsed() >= Duration::from_secs(3) {
+            if m.doc != self.game.doc.id || m.at.elapsed() >= MARKER_VISIBLE {
                 continue;
             }
             let Some(part) = self.game.scene.get(m.r) else {
@@ -342,25 +379,63 @@ impl Editor {
             if let Some(tool) = m.gizmo {
                 self.mcp_gizmo(&p, rect, tool, part);
             }
-            p.add(egui::Shape::convex_polygon(
-                vec![pos, pos + egui::vec2(5., 17.), pos + egui::vec2(16., 9.)],
-                c,
-                Stroke::new(1., Color32::BLACK),
-            ));
-            p.text(
-                pos + egui::vec2(17., 9.),
-                egui::Align2::LEFT_CENTER,
-                &m.who,
-                egui::FontId::proportional(13.),
-                c,
-            );
-            p.ctx()
-                .request_repaint_after(Duration::from_secs(3).saturating_sub(m.at.elapsed()));
+            if self.mcp.observer.cursor_enabled {
+                let elapsed = m.at.elapsed().as_secs_f32();
+                let from = m.previous
+                    .and_then(|r| self.game.scene.get(r))
+                    .and_then(|part| self.game.cam.project(rect, part.xf.pos));
+                let cursor = from.map_or(pos, |from| cursor_position(from, pos, elapsed));
+                p.add(egui::Shape::convex_polygon(
+                    vec![cursor, cursor + egui::vec2(4., 18.),
+                        cursor + egui::vec2(9., 12.), cursor + egui::vec2(16., 10.)],
+                    c,
+                    Stroke::new(1.5, Color32::BLACK),
+                ));
+                let mut label = format!("{} · {}", m.who, m.tool);
+                clip_text(&mut label, 70);
+                let label_pos = cursor + egui::vec2(18., 13.);
+                let galley = p.layout_no_wrap(label, egui::FontId::proportional(12.), Color32::WHITE);
+                let size = galley.size() + egui::vec2(12., 8.);
+                let top_left = egui::pos2(
+                    label_pos.x.clamp(rect.min.x, (rect.max.x - size.x).max(rect.min.x)),
+                    label_pos.y.clamp(rect.min.y, (rect.max.y - size.y).max(rect.min.y)),
+                );
+                let label_rect = egui::Rect::from_min_size(top_left, size);
+                p.rect_filled(label_rect, 4.0, Color32::from_black_alpha(230));
+                p.rect_filled(egui::Rect::from_min_size(top_left, egui::vec2(3., size.y)), 1.0, c);
+                p.galley(top_left + egui::vec2(7., 4.), galley, Color32::WHITE);
+                if from.is_some() && elapsed < CURSOR_MOVE_SECONDS {
+                    p.ctx().request_repaint_after(Duration::from_millis(16));
+                }
+            }
+            p.ctx().request_repaint_after(MARKER_VISIBLE.saturating_sub(m.at.elapsed()));
         }
     }
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cursor_transition_is_bounded_and_reaches_real_target() {
+        let from = egui::pos2(10.0, 20.0);
+        let to = egui::pos2(110.0, 80.0);
+        assert_eq!(super::cursor_position(from, to, -1.0), from);
+        assert_eq!(super::cursor_position(from, to, 0.0), from);
+        assert_eq!(super::cursor_position(from, to, 0.15), egui::pos2(60.0, 50.0));
+        assert_eq!(super::cursor_position(from, to, 0.3), to);
+        assert_eq!(super::cursor_position(from, to, 3.0), to);
+    }
+
+    #[test]
+    fn cursor_can_be_disabled_independently_of_spectate() {
+        let mut observer = super::Observer::default();
+        observer.spectate = true;
+        assert!(!observer.cursor_enabled);
+        observer.set_cursor_enabled(true);
+        assert!(observer.cursor_enabled && observer.spectate);
+        observer.set_cursor_enabled(false);
+        assert!(!observer.cursor_enabled && observer.spectate);
+    }
+
     #[test]
     fn script_diffs_use_actual_lines() {
         assert_eq!(super::first_changed_line("a\nb", "a\nβ"), Some(2));
