@@ -661,24 +661,63 @@ fn check_android() -> Result<Option<Release>, String> {
     }))
 }
 
+#[cfg(any(target_os = "android", test))]
+fn valid_update_digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn stream_verified(mut input: impl std::io::Read, mut output: impl std::io::Write,
+    want: &str, limit: u64, progress: &Progress) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    progress.done.store(0, Relaxed);
+    loop {
+        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        total += n as u64;
+        if total > limit { return Err("APK exceeds download size limit".into()); }
+        output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        hash.update(&buf[..n]);
+        progress.done.store(total, Relaxed);
+    }
+    if format!("{:x}", hash.finalize()) != want.to_ascii_lowercase() {
+        return Err("APK checksum mismatch; nothing was installed".into());
+    }
+    output.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 fn download_android_apk(r: &Release, progress: &Progress) -> Result<PathBuf, String> {
-    let (name, url) = r.asset.clone().ok_or("no APK for this device architecture")?;
-    let want = r
-        .sha256
-        .clone()
-        .filter(|s| s.len() == 64)
+    use std::sync::atomic::Ordering::Relaxed;
+    const MAX_APK: u64 = 512 * 1024 * 1024;
+    let (_, url) = r.asset.clone().ok_or("no APK for this device architecture")?;
+    let want = r.sha256.as_deref().filter(|s| valid_update_digest(s))
         .ok_or("update manifest is missing a valid SHA-256 checksum")?;
-    let data = download(&url, progress)?;
-    let got: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
-    if got != want {
-        return Err(format!("{name}: checksum mismatch, nothing was installed"));
-    }
+    if !url.starts_with("https://") { return Err("APK download requires HTTPS".into()); }
+    let mut resp = agent().get(&url).call().map_err(|e| e.to_string())?;
+    let total = resp.headers().get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0);
+    if total > MAX_APK { return Err("APK exceeds download size limit".into()); }
+    progress.total.store(total, Relaxed);
     let dir = rustudio_core::paths::cache().join("updates");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("can't create update cache dir: {e}"))?;
-    let safe_name = name.replace(['/', '\\'], "_");
-    let path = dir.join(safe_name);
-    std::fs::write(&path, &data).map_err(|e| format!("can't write APK to cache: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("rustudio-{}.apk", r.version_code));
+    let temp = dir.join(format!("rustudio-{}.apk.part", r.version_code));
+    let result = (|| -> Result<(), String> {
+        let mut file = std::fs::File::create(&temp).map_err(|e| e.to_string())?;
+        let mut reader = resp.body_mut().with_config().limit(MAX_APK).reader();
+        stream_verified(&mut reader, &mut file, want, MAX_APK, progress)?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temp); }
+    result?;
     Ok(path)
 }
 
@@ -882,6 +921,25 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_digest_rejects_non_hex_and_wrong_length() {
+        assert!(valid_update_digest(&"ab".repeat(32)));
+        assert!(!valid_update_digest(&"zz".repeat(32)));
+        assert!(!valid_update_digest("abc"));
+    }
+
+    #[test]
+    fn streamed_update_checks_limits_and_checksum() {
+        let bytes = b"APK test payload";
+        let want = format!("{:x}", Sha256::digest(bytes));
+        let mut out = Vec::new();
+        let progress = Progress::default();
+        assert!(stream_verified(&bytes[..], &mut out, &want, 64, &progress).is_ok());
+        assert_eq!(out, bytes);
+        assert!(stream_verified(&bytes[..], &mut Vec::new(), &want, 3, &progress).is_err());
+        assert!(stream_verified(&bytes[..], &mut Vec::new(), &"00".repeat(32), 64, &progress).is_err());
+    }
 
     #[test]
     fn versions_compare() {

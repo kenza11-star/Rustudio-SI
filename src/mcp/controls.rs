@@ -270,6 +270,9 @@ impl Editor {
                         if read_only { self.mcp.runtime.read_only_clients.insert(n.clone()); }
                         else { self.mcp.runtime.read_only_clients.remove(n); }
                     }
+                    if ui.add_enabled(active > 0, egui::Button::new("Cancel queued calls")).clicked() {
+                        self.mcp.cancel_client_queue(n);
+                    }
                 });
             }
             if ui.button("Reset session restrictions").clicked() {

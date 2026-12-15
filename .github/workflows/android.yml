@@ -1,6 +1,6 @@
 name: Android APK
 
-# MCP-only collaboration/recovery/update protection build; stable signing required
+# MCP-only collaboration, schema cache, recovery history and streamed update build; stable signing required
 # for automatic builds. Debug previews require explicit manual selection.
 on:
   push:
@@ -51,7 +51,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev haproxy
       - run: node --test scripts/mcp-relay.test.mjs scripts/mcp-split.test.mjs
       - run: |
-          cargo test --locked -p rustudio --lib -- mcp:: autosave:: native_loop::
+          cargo test --locked -p rustudio --lib -- mcp:: autosave:: native_loop:: update::
   android-build:
     needs: regression
     timeout-minutes: 100

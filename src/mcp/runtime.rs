@@ -84,6 +84,29 @@ impl Mcp {
         }
         self.persist_queue();
     }
+    /// Cancel only calls that have not started. Never pretend to abort an
+    /// in-flight write, upload or Luau execution.
+    pub(super) fn cancel_client_queue(&mut self, client: &str) {
+        let mut cancelled = Vec::new();
+        let mut keep = VecDeque::new();
+        for q in std::mem::take(&mut self.runtime.queue) {
+            if q.job.client == client { cancelled.push((q.job, q.id)); }
+            else { keep.push_back(q); }
+        }
+        self.runtime.queue = keep;
+        let mut keep = VecDeque::new();
+        for (job, id, at) in std::mem::take(&mut self.confirm) {
+            if job.client == client { cancelled.push((job, id)); }
+            else { keep.push_back((job, id, at)); }
+        }
+        self.confirm = keep;
+        for (job, id) in cancelled {
+            let reply = ToolResult::error("Cancelled by editor owner before execution.");
+            self.log_end(id, &reply);
+            self.deliver_reply(job.reply, reply);
+        }
+    }
+
     pub fn suspend_transports(&mut self) {
         if self.is_background_active() && (self.server_active() || self.has_work()) {
             self.stop_server();
@@ -476,6 +499,25 @@ mod tests {
         ed.mcp.runtime.read_only_clients.insert("native-test".into());
         ed.pump(&ctx);
         assert!(queued.try_recv().unwrap().is_error);
+    }
+
+    #[test]
+    fn cancel_client_only_rejects_its_unstarted_calls() {
+        let ctx = egui::Context::default();
+        let mut app = editor(&ctx);
+        let ed = &mut app.ed;
+        ed.mcp.runtime.paused = true;
+        let cancelled = submit(ed, "get_tree", json!({"path":"Workspace"}));
+        let (tx, other) = channel();
+        ed.admit(Job { tool: "get_tree".into(), client: "other-test".into(),
+            args: json!({"path":"Workspace"}), reply: ReplySink::Channel(tx) });
+        ed.mcp.cancel_client_queue("native-test");
+        assert!(cancelled.try_recv().unwrap().is_error);
+        assert!(other.try_recv().is_err());
+        assert_eq!(ed.mcp.runtime.queue.len(), 1);
+        ed.mcp.runtime.paused = false;
+        ed.pump(&ctx);
+        assert!(!other.try_recv().unwrap().is_error);
     }
 
     #[test]
