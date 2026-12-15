@@ -42,6 +42,11 @@ impl Mcp {
         self.runtime.checkpoint = false;
         self.runtime.last_save = Some(Instant::now());
     }
+    #[cfg(target_os = "android")]
+    pub(crate) fn checkpoint_failed(&mut self) {
+        self.runtime.checkpoint = true;
+        self.runtime.last_save = None;
+    }
     pub(super) fn persist_queue(&mut self) {
         if self
             .runtime
@@ -114,6 +119,8 @@ impl Editor {
         let rt = &self.mcp.runtime;
         let result = if rt.taken {
             Err("User has taken control of the editor.".into())
+        } else if rt.journal.error.is_some() || !rt.journal.recovered.is_empty() {
+            Err("Interrupted session requires review in the AI Control Center before accepting new calls.".into())
         } else if rt.queue.len() + self.mcp.confirm.len() + self.mcp.pending.len() >= 32
             || rt.queue.iter().map(|q| q.bytes).sum::<usize>()
                 + self
@@ -415,6 +422,27 @@ mod tests {
         ed.pump(&ctx);
         assert!(denied.try_recv().unwrap().is_error);
         assert!(crate::mcp::tree::resolve(&ed.game.doc, "Workspace.Stale").is_err());
+    }
+
+    #[test]
+    fn unresolved_recovery_rejects_new_remote_operations() {
+        let ctx = egui::Context::default();
+        let mut app = editor(&ctx);
+        let ed = &mut app.ed;
+        ed.mcp.runtime.paused = true;
+        ed.mcp.runtime.journal.error = Some("Unreadable operation journal".into());
+        let revision = ed.game.doc.place_revision;
+        let reply = submit(ed, "create_instance",
+            json!({"parent":"Workspace","class":"Part","name":"MustNotRun"}));
+        assert!(reply.try_recv().unwrap().is_error);
+        assert!(ed.mcp.runtime.queue.is_empty());
+        assert_eq!(ed.game.doc.place_revision, revision);
+        ed.mcp.runtime.journal.error = None;
+        ed.mcp.runtime.journal.recovered.push(Record::new(
+            42, "get_tree", &json!({}), Some("project".into()), 0));
+        let reply = submit(ed, "session_info", json!({}));
+        assert!(reply.try_recv().unwrap().is_error);
+        assert!(ed.mcp.runtime.queue.is_empty());
     }
 
     #[test]

@@ -96,11 +96,31 @@ impl Editor {
     pub(super) fn control_center(&mut self, ui: &mut egui::Ui) {
         ui.strong("AI Control Center");
         self.metrics(ui);
+        let clients = self.mcp.clients();
         ui.horizontal_wrapped(|ui| {
-            for c in self.mcp.clients() {
-                ui.colored_label(color(&c.name), c.name);
+            ui.strong(format!("{} recent client(s)", clients.len()));
+            if let Some(status) = self.autosave.status_badge() {
+                ui.small(status);
             }
         });
+        for c in clients.iter().take(12) {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(color(&c.name), &c.name);
+                let mut active = self.mcp.activity.iter()
+                    .filter(|a| a.client == c.name && a.ok.is_none());
+                if let Some(a) = active.next() {
+                    let status = if a.executed { "Running" }
+                        else if a.approval.is_some() { "Approval" }
+                        else { "Queued" };
+                    ui.label(format!("{status} · {}", a.tool));
+                    let other = active.count();
+                    if other > 0 { ui.small(format!("+{other} more")); }
+                } else {
+                    ui.small("No active call");
+                }
+            });
+        }
+        if clients.len() > 12 { ui.small("Additional clients are listed in Connect."); }
         ui.horizontal_wrapped(|ui| {
             let rt = &self.mcp.runtime;
             ui.label(format!(

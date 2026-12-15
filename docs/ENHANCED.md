@@ -57,3 +57,11 @@ On a spare copy, check the original editing tools, open/save, undo, scripts and 
 - On supported landscape displays, the MCP window opens as a movable floating panel instead of covering the viewport. Portrait and very short displays retain the existing layout. The existing footer and permissions are preserved.
 - HTTP editor reply waits now check transport shutdown at bounded intervals. Stopping a transport releases waiting workers; it does not cancel an already dispatched mutation or guarantee its outcome. The permanent gateway closes a newly allocated socket if stopped during registration.
 - Regression coverage checks landscape panel width, completed replies, stopped transports and timeout reporting. Device acceptance: drag the MCP title bar, verify Copy URL and Done, confirm joystick/viewport gestures outside the panel, and stop MCP during a pending call on a disposable project. This change does not modify the endpoint, authentication, project formats, renderer, or physics.
+
+### Recovery and Android workspace follow-up
+
+- Android requests either landscape orientation. System multi-window or compatibility policies can override orientation.
+- AI Control Center displays recently seen client names and their most recent unfinished tool call, plus the actual transient Auto-Recovery status. It does not infer a model or platform from an unidentified client.
+- Reject new remote calls while interrupted journal records or errors remain unresolved. Local recovery review remains available.
+- Failed Auto-Recovery worker starts or writes retain a pending checkpoint for retry, and historical recovery entries clear the prompt without becoming writable history slots.
+- Regression tests added for recovery admission and history adoption; Android device validation and native CI required before release.

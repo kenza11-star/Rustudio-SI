@@ -343,16 +343,16 @@ impl AutoSaveState {
                 self.active_entry = None;
                 self.last_autosaved_rev = None;
                 self.dirty_since = Some(Instant::now());
-                return;
+            } else {
+                meta.pid = std::process::id();
+                meta.revision = doc_rev;
+                meta.dismissed = false;
+                let mp = meta_path(&self.root, &meta.id);
+                if let Ok(json) = serde_json::to_vec_pretty(&meta) {
+                    let _ = atomic_write_file(&mp, &json);
+                }
+                self.active_entry = Some(meta);
             }
-            meta.pid = std::process::id();
-            meta.revision = doc_rev;
-            meta.dismissed = false;
-            let mp = meta_path(&self.root, &meta.id);
-            if let Ok(json) = serde_json::to_vec_pretty(&meta) {
-                let _ = atomic_write_file(&mp, &json);
-            }
-            self.active_entry = Some(meta);
         }
 
         self.pending_recoveries.retain(|e| e.data_path != entry.data_path);
@@ -467,7 +467,10 @@ impl Editor {
             }
             if disconnected {
                 self.autosave.in_flight = None;
+                self.autosave.last_error = Some("Auto-save worker exited without a result".into());
                 self.autosave.dirty_since = Some(Instant::now());
+                #[cfg(target_os = "android")]
+                self.mcp.checkpoint_failed();
             }
             if let Some(outcome) = finished {
                 if let Some(mut job) = self.autosave.in_flight.take() {
@@ -515,6 +518,8 @@ impl Editor {
                             self.warn(format!("Auto-Recovery save failed: {err}"));
                             self.autosave.last_error = Some(err);
                             self.autosave.dirty_since = Some(Instant::now());
+                            #[cfg(target_os = "android")]
+                            self.mcp.checkpoint_failed();
                         }
                     }
                 }
@@ -591,7 +596,12 @@ impl Editor {
                 if self.drag.is_none() && self.pinch_scale.is_none() {
                     self.start_autosave_job();
                     #[cfg(target_os = "android")]
-                    self.mcp.checkpoint_started();
+                    if self.autosave.in_flight.is_some() {
+                        self.mcp.checkpoint_started();
+                    } else {
+                        self.mcp.checkpoint_failed();
+                        ctx.request_repaint_after(Duration::from_secs(10));
+                    }
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
@@ -2244,6 +2254,36 @@ mod tests {
             assert_eq!(std::fs::read(dir.join(format!("version-editing-{n}.rbxl"))).unwrap(), vec![n]);
         }
         assert_eq!(scan_and_clean_dir(&dir,None).iter().filter(|e|e.dismissed).count(),2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn adopting_history_entry_closes_recovery_prompt_without_overwriting_history() {
+        let dir = temp_dir("history-adoption");
+        let doc = sample_doc_with_part("HistoricPart");
+        let (dom, roots) = doc.save_snapshot();
+        let meta = RecoveryMeta {
+            version: META_VERSION, id: "version-history-1".into(),
+            pid: 999_999_991, file_name: "version-history-1.rbxl".into(),
+            title: "History".into(), kind: "place".into(),
+            original_path: None, cloud: None, project_file: None,
+            saved_at_unix: now_unix_secs(), revision: doc.revision,
+            instance_count: 0, byte_size: 0, dismissed: false,
+        };
+        let data = dir.join(&meta.file_name);
+        let sidecar = meta_path(&dir, &meta.id);
+        write_autosave_snapshot(&dom, &roots, meta, &data, &sidecar).unwrap();
+        let mut state = AutoSaveState::with_dir(dir.clone(), true);
+        let entry = scan_and_clean_dir(&dir, None).into_iter()
+            .find(|e| e.data_path == data).unwrap();
+        state.pending_recoveries = vec![entry.clone()];
+        state.recovery_prompt_open = true;
+        state.adopt_recovered(doc.id, doc.revision, &entry);
+        assert!(state.pending_recoveries.is_empty());
+        assert!(!state.recovery_prompt_open);
+        assert!(state.active_entry.is_none());
+        assert!(state.last_autosaved_rev.is_none());
+        assert!(data.is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
