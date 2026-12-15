@@ -41,8 +41,9 @@ impl Editor {
         });
         ui.small("Only data operations run while minimized. Android can still end the session.");
         ui.add_space(8.);
-        ui.collapsing("Permanent MCP gateway",|ui|{
-            ui.small("Default: your Vercel gateway. Custom gateways must implement /api/register and /api/mcp/<code>. Only use a server you control: it receives the private code and tunnel token.");
+        egui::CollapsingHeader::new("Permanent MCP gateway").default_open(true).show(ui,|ui|{
+            ui.small("Your Vercel gateway is the default. Your private connection identity is generated and saved automatically. Copy the complete MCP URL once to your AI.");
+            ui.small("Custom gateways must support the RuStudio registration protocol. Only use a server you control.");
             ui.small("LocalTunnel forwards requests over unencrypted TCP after HTTPS termination.");
             let s=&mut self.mcp.settings;
             ui.label("Gateway HTTPS origin");
@@ -52,10 +53,9 @@ impl Editor {
             }
             let valid_origin=super::policy::valid_gateway_origin(&s.gateway_origin);
             if !valid_origin {ui.small("Enter a bare HTTPS domain, without /api/mcp or other paths.");}
-            if s.gateway_enabled {ui.small("Disable gateway before changing its address or code.");}
-            if ui.add_enabled(!s.gateway_enabled,egui::TextEdit::singleline(&mut s.gateway_code).password(true).char_limit(128).hint_text("Private connect code")).changed(){*changed=true}
+            if s.gateway_enabled {ui.small("Disable gateway before changing its address.");}
             let valid=super::policy::valid_code(&s.gateway_code);
-            if !valid {ui.small("Use 32–128 letters, digits, underscores or hyphens.");}
+            if !valid {ui.small("Private identity unavailable. Restart the editor to restore it.");}
             if !s.require_token {ui.small("Enable the bearer token to use this gateway.");}
             *changed|=ui.add_enabled(s.gateway_enabled || (s.require_token && valid && valid_origin),egui::Checkbox::new(&mut s.gateway_enabled,"Enable permanent URL")).changed();
             if let Some(g)=&self.mcp.gateway{

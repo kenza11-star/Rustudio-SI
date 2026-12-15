@@ -417,10 +417,17 @@ impl Mcp {
         {
             let file = if keep || std::env::var_os("RUSTUDIO_MCP_SETTINGS").is_some() { settings::path() } else { None };
             self.settings = McpSettings::load(file.as_deref());
-            // A token made now is kept, so the snippet stays valid.
+            // Persist a generated private gateway identity before registering it.
+            #[cfg(target_os = "android")]
+            let generated = self.settings.ensure_gateway_code();
+            #[cfg(not(target_os = "android"))]
+            let generated = false;
             if let Some(f) = &file {
-                if !f.exists() {
-                    let _ = self.settings.save(f);
+                if generated || !f.exists() {
+                    if let Err(e) = self.settings.save(f) {
+                        self.settings.gateway_enabled = false;
+                        self.error = Some(format!("Could not persist MCP identity: {e}"));
+                    }
                 }
             }
             #[cfg(target_os = "android")]

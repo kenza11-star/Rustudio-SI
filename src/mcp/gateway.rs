@@ -143,7 +143,7 @@ impl Worker {
                 let token = settings::new_token();
                 self.status("Registering tunnel");
                 let result = agent
-                    .post(&register)
+                    .post(register.as_str())
                     .send_json(json!({"key":code,"tunnelUrl":url,"token":token}))
                     .ok()
                     .and_then(read);

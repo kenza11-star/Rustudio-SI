@@ -151,7 +151,7 @@ impl Default for McpSettings {
         McpSettings {
             gateway_code: String::new(),
             gateway_origin: DEFAULT_GATEWAY_ORIGIN.into(),
-            gateway_enabled: false,
+            gateway_enabled: cfg!(target_os = "android"),
             enabled: false,
             port: DEFAULT_PORT,
             session_id: String::new(),
@@ -182,6 +182,16 @@ pub fn path() -> Option<PathBuf> {
 }
 
 impl McpSettings {
+    /// Allocate a private routing identity once; never rotate a valid saved one.
+    #[cfg(any(test, target_os = "android"))]
+    pub fn ensure_gateway_code(&mut self) -> bool {
+        if super::policy::valid_code(&self.gateway_code) {
+            return false;
+        }
+        self.gateway_code = new_token();
+        true
+    }
+
     /// The saved settings (defaults when there are none), with a token (and
     /// web session id) made if there wasn't one.
     pub fn load(file: Option<&std::path::Path>) -> McpSettings {
@@ -298,6 +308,23 @@ mod tests {
         assert_eq!(s.confirm, Confirm::Live);
         assert_eq!(s.token.len(), 32);
         assert_ne!(s.token, new_token());
+    }
+
+    #[test]
+    fn automatic_gateway_identity_is_stable_and_unique() {
+        let mut a = McpSettings::default();
+        let mut b = McpSettings::default();
+        assert!(a.ensure_gateway_code());
+        assert!(super::super::policy::valid_code(&a.gateway_code));
+        let original = a.gateway_code.clone();
+        assert!(!a.ensure_gateway_code());
+        assert_eq!(a.gateway_code, original);
+        assert!(b.ensure_gateway_code());
+        assert_ne!(a.gateway_code, b.gateway_code);
+        let encoded = serde_json::to_string(&a).unwrap();
+        let mut restored: McpSettings = serde_json::from_str(&encoded).unwrap();
+        assert!(!restored.ensure_gateway_code());
+        assert_eq!(restored.gateway_code, original);
     }
 
     #[test]
