@@ -4,7 +4,9 @@ The Android source and releases for this edition are hosted at [kenza11-star/Rus
 
 Unofficial Android derivative of [rustudio-org/rustudio](https://github.com/rustudio-org/rustudio), modified 14 December 2026. See [Enhanced usage, security, build and release notes](docs/ENHANCED.md) before enabling remote access. Distributed under [GPL-3.0-only](LICENSE). [Upstream credits](CREDITS.md) and vendored notices are retained.
 
-The following is the original upstream README. Its official download and support links refer to the upstream project.
+**Android MCP-only edition.** The canonical development branch is [enhanced-live-runtime-v2](https://github.com/kenza11-star/Rustudio-SI/tree/enhanced-live-runtime-v2). Provider Assistant/API-key UI and upstream relay are disabled on Android; only external MCP agents are supported. Default owned gateway: `https://rustudio-seven.vercel.app`. See [AGENTS.md](AGENTS.md) for mandatory product constraints.
+
+The following upstream README describes original cross-platform features; its built-in AI Assistant and official download links do not apply to this Android edition.
 
 ---
 
