@@ -250,7 +250,7 @@ impl Updater {
                                     format!("{} starts when rustudio restarts.", r.version)
                                 },
                             ),
-                            Stage::Failed(..) => ("Update failed".to_string(), "Nothing was changed.".to_string()),
+                            Stage::Failed(..) => ("Update failed".to_string(), "Check the error before retrying.".to_string()),
                             Stage::CheckFailed(_) => ("Update check failed".to_string(), "Could not reach update server.".to_string()),
                             Stage::Current => unreachable!(),
                         };
@@ -630,11 +630,8 @@ fn check_android() -> Result<Option<Release>, String> {
     let (Some(latest), Some(ours)) = (version_of(remote_ver_str), version_of(local_ver_str)) else {
         return Err(format!("can't compare versions {remote_ver_str} and {local_ver_str}"));
     };
-    let newer = if latest != ours {
-        latest > ours
-    } else {
-        remote_code > local_code
-    };
+    // Android PackageInstaller orders by versionCode, not semver.
+    let newer = latest >= ours && remote_code > local_code;
     if !newer {
         return Ok(None);
     }

@@ -1,6 +1,6 @@
 name: Android APK
 
-# Build 4: MCP-only Android on the enhanced branch; stable signing required
+# MCP-only collaboration/recovery/update protection build; stable signing required
 # for automatic builds. Debug previews require explicit manual selection.
 on:
   push:

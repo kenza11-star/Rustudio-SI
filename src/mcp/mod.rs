@@ -937,6 +937,13 @@ impl crate::app::Editor {
     /// Whether a call may run: Err(why not), Ok(needs the person's OK).
     fn mcp_gate(&self, job: &Job) -> Result<bool, String> {
         let def = tools::find(&job.tool).ok_or_else(|| format!("Unknown tool {}", job.tool))?;
+        if self.mcp.runtime.blocked_clients.contains(&job.client) {
+            return Err("This client is blocked by the editor owner.".into());
+        }
+        if self.mcp.runtime.read_only_clients.contains(&job.client)
+            && (def.write || def.group != Group::Read) {
+            return Err("This client is restricted to read tools.".into());
+        }
         let s = &self.mcp.settings;
         let off = |g: Group| format!("The \"{}\" tool group is off in this rustudio window (top bar > MCP > Allowed tools).", g.label());
         if !s.groups.allows(def.group) {

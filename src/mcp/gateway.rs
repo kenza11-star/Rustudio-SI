@@ -17,6 +17,7 @@ struct Worker {
     stop: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     status: Mutex<String>,
+    health: Mutex<(u64, Option<u128>)>,
 }
 pub struct Gateway {
     worker: Arc<Worker>,
@@ -26,7 +27,12 @@ pub struct Gateway {
 }
 impl Gateway {
     pub fn status(&self) -> String {
-        self.worker.status.lock().unwrap().clone()
+        let status = self.worker.status.lock().unwrap().clone();
+        let (attempts, latency) = *self.worker.health.lock().unwrap();
+        match latency {
+            Some(ms) => format!("{status} · registration {ms} ms · {attempts} attempt(s)"),
+            None => format!("{status} · {attempts} attempt(s)"),
+        }
     }
 }
 impl Drop for Gateway {
@@ -68,6 +74,7 @@ impl Mcp {
             stop: AtomicBool::new(false),
             socket: Mutex::new(None),
             status: Mutex::new("Connecting".into()),
+            health: Mutex::new((0, None)),
         });
         let w = worker.clone();
         let code = code.clone();
@@ -137,6 +144,11 @@ impl Worker {
         let mut retry = 1;
         while !self.stopped() {
             self.status("Requesting tunnel");
+            {
+                let mut h = self.health.lock().unwrap();
+                h.0 = h.0.saturating_add(1);
+                h.1 = None;
+            }
             let allocation =
                 allocate(&agent, "localtunnel.me").or_else(|| allocate(&agent, "loca.lt"));
             if self.stopped() {
@@ -145,6 +157,7 @@ impl Worker {
             let reason = if let Some((url, socket)) = allocation {
                 let token = settings::new_token();
                 self.status("Registering tunnel");
+                let registration_started = std::time::Instant::now();
                 let result = agent
                     .post(register.as_str())
                     .send_json(json!({"key":code,"tunnelUrl":url,"token":token}))
@@ -154,7 +167,15 @@ impl Worker {
                     return;
                 }
                 if result.is_some_and(|v| v["ok"] == true) {
-                    *self.socket.lock().unwrap() = socket.try_clone().ok();
+                    self.health.lock().unwrap().1 = Some(registration_started.elapsed().as_millis());
+                    {
+                        let mut active = self.socket.lock().unwrap();
+                        if self.stopped() {
+                            let _ = socket.shutdown(Shutdown::Both);
+                            return;
+                        }
+                        *active = socket.try_clone().ok();
+                    }
                     self.status("Registered · reverse socket open");
                     let start = std::time::Instant::now();
                     server::connection(socket, &tx, &shared, &self.stop, Some(&token));

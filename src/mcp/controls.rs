@@ -253,6 +253,51 @@ impl Editor {
             });
         }
         if clients.len() > 16 { ui.small(format!("+{} more recent clients", clients.len() - 16)); }
+        ui.collapsing("Client access & workload", |ui| {
+            ui.small("Session labels are not authenticated model identities. Global permissions still apply. Started calls may finish.");
+            for client in clients.iter().take(16) {
+                let n = &client.name;
+                let mut blocked = self.mcp.runtime.blocked_clients.contains(n);
+                let mut read_only = self.mcp.runtime.read_only_clients.contains(n);
+                let active = self.mcp.activity.iter().filter(|a| &a.client == n && a.ok.is_none()).count();
+                ui.label(format!("{n} · {active} outstanding"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.checkbox(&mut blocked, "Block calls").changed() {
+                        if blocked { self.mcp.runtime.blocked_clients.insert(n.clone()); }
+                        else { self.mcp.runtime.blocked_clients.remove(n); }
+                    }
+                    if ui.checkbox(&mut read_only, "Read only").changed() {
+                        if read_only { self.mcp.runtime.read_only_clients.insert(n.clone()); }
+                        else { self.mcp.runtime.read_only_clients.remove(n); }
+                    }
+                });
+            }
+            if ui.button("Reset session restrictions").clicked() {
+                self.mcp.runtime.blocked_clients.clear();
+                self.mcp.runtime.read_only_clients.clear();
+            }
+        });
+        #[cfg(target_os = "android")]
+        ui.collapsing("Graphics & battery presets", |ui| {
+            use rustudio_core::rustudio_settings as settings;
+            ui.small("Applies real renderer settings. These are persistent presets, not a measured battery-saving claim.");
+            ui.label(format!("Quality: {} · Resolution: {}% · FPS: {}",
+                settings::performance_value("quality"), settings::performance_value("resolution"),
+                settings::performance_value("fps")));
+            for (label, quality, resolution, detail, ssao, fps) in [
+                ("Adaptive", "automatic", "75", "medium", "off", "60"),
+                ("Battery saver", "manual", "50", "low", "off", "30"),
+                ("High quality", "manual", "100", "high", "on", "60"),
+            ] {
+                if ui.button(label).clicked() {
+                    for (key, value) in [("quality", quality), ("resolution", resolution),
+                        ("detail", detail), ("ssao", ssao), ("fps", fps)] {
+                        settings::set(key, Some(serde_json::Value::String(value.into())));
+                    }
+                    settings::flush();
+                }
+            }
+        });
         ui.small("Names are reported by clients; exact AI model may not be available.");
         ui.horizontal_wrapped(|ui| {
             let rt = &self.mcp.runtime;

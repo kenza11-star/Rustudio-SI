@@ -26,6 +26,9 @@ pub struct Runtime {
     pub journal: Journal,
     pub last_save: Option<Instant>,
     pub checkpoint: bool,
+    // Session-local restrictions, keyed by the client label supplied by transport.
+    pub read_only_clients: std::collections::HashSet<String>,
+    pub blocked_clients: std::collections::HashSet<String>,
 }
 
 impl Mcp {
@@ -41,6 +44,11 @@ impl Mcp {
     pub fn checkpoint_started(&mut self) {
         self.runtime.checkpoint = false;
         self.runtime.last_save = Some(Instant::now());
+    }
+    #[cfg(target_os = "android")]
+    pub(crate) fn checkpoint_failed(&mut self) {
+        self.runtime.checkpoint = true;
+        self.runtime.last_save = None;
     }
     pub(super) fn persist_queue(&mut self) {
         if self
@@ -114,6 +122,10 @@ impl Editor {
         let rt = &self.mcp.runtime;
         let result = if rt.taken {
             Err("User has taken control of the editor.".into())
+        } else if rt.journal.error.is_some() || !rt.journal.recovered.is_empty() {
+            Err("Interrupted session requires recovery review before new calls.".into())
+        } else if self.mcp.activity.iter().filter(|a| a.client == job.client && a.ok.is_none()).count() > 8 {
+            Err("Client has eight outstanding operations. Wait for completion before retrying.".into())
         } else if rt.queue.len() + self.mcp.confirm.len() + self.mcp.pending.len() >= 32
             || rt.queue.iter().map(|q| q.bytes).sum::<usize>()
                 + self
@@ -444,6 +456,26 @@ mod tests {
         ed.pump(&ctx);
         assert!(denied.try_recv().unwrap().is_error);
         assert!(crate::mcp::tree::resolve(&ed.game.doc, "Workspace.Stale").is_err());
+    }
+
+    #[test]
+    fn read_only_client_cannot_write_even_if_global_edit_is_on() {
+        let ctx = egui::Context::default();
+        let mut app = editor(&ctx);
+        let ed = &mut app.ed;
+        ed.mcp.runtime.read_only_clients.insert("native-test".into());
+        let rev = ed.game.doc.place_revision;
+        let write = submit(ed, "create_instance", json!({"parent":"Workspace","class":"Part"}));
+        assert!(write.try_recv().unwrap().is_error);
+        let read = submit(ed, "get_tree", json!({"path":"Workspace"}));
+        ed.pump(&ctx);
+        assert!(!read.try_recv().unwrap().is_error);
+        assert_eq!(ed.game.doc.place_revision, rev);
+        ed.mcp.runtime.read_only_clients.clear();
+        let queued = submit(ed, "create_instance", json!({"parent":"Workspace","class":"Part"}));
+        ed.mcp.runtime.read_only_clients.insert("native-test".into());
+        ed.pump(&ctx);
+        assert!(queued.try_recv().unwrap().is_error);
     }
 
     #[test]

@@ -2619,6 +2619,27 @@ public class RustudioActivity extends NativeActivity {
             return "ERR:downloaded APK file is missing";
         }
         try {
+            // Reject the wrong application or certificate before opening the installer.
+            android.content.pm.PackageManager pm = getPackageManager();
+            int signingFlags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+            PackageInfo installed = pm.getPackageInfo(getPackageName(), signingFlags);
+            PackageInfo candidate = pm.getPackageArchiveInfo(f.getAbsolutePath(), signingFlags);
+            if (candidate == null || !getPackageName().equals(candidate.packageName)) {
+                return "ERR:APK package does not match this installation";
+            }
+            if (candidate.getLongVersionCode() <= installed.getLongVersionCode()) {
+                return "ERR:APK version is not newer than this installation";
+            }
+            if (installed.signingInfo == null || candidate.signingInfo == null) {
+                return "ERR:APK signing information is missing";
+            }
+            java.util.HashSet<android.content.pm.Signature> currentSigners =
+                new java.util.HashSet<>(java.util.Arrays.asList(installed.signingInfo.getApkContentsSigners()));
+            java.util.HashSet<android.content.pm.Signature> nextSigners =
+                new java.util.HashSet<>(java.util.Arrays.asList(candidate.signingInfo.getApkContentsSigners()));
+            if (!currentSigners.equals(nextSigners)) {
+                return "ERR:APK signing certificate differs. Keep this installation and export projects before any migration.";
+            }
             if (!getPackageManager().canRequestPackageInstalls()) {
                 runOnUiThread(() -> {
                     try {
