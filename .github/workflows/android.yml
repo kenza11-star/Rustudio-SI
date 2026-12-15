@@ -1,6 +1,6 @@
 name: Android APK
 
-# MCP-only collaboration, schema cache, recovery history and streamed update build; stable signing required
+# MCP-only build: deterministic reconnect regression; stable signing required
 # for automatic builds. Debug previews require explicit manual selection.
 on:
   push:

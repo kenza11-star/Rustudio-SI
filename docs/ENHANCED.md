@@ -86,3 +86,7 @@ Session-local per-client read-only/block controls recheck permission at dispatch
 ## Follow-up: bounded collaboration and update memory
 
 Cancel queued calls per client from Client access & workload; only unstarted calls and approval requests are cancelled. Already-started operations are not falsely reported cancelled. Cache the static platform tool schemas, leaving runtime authorization unchanged. Keep five prior recovery revisions per active entry (existing global dismissed retention still applies). Android update downloads stream through a bounded 64 KiB buffer into a partial file, validate SHA-256, then sync and rename; failed downloads remove the partial file. Existing installer signer/package/version checks remain. Added targeted regression tests and included update:: in the Android regression gate. No changes to the owned Vercel origin, provider Assistant disablement, package ID or signing requirements.
+
+### Reconnect regression fixture
+
+Build 8 compiled and ran 75 tests: 73 passed, one failed in the simulated zombie WebSocket reconnect, one live external relay smoke test was ignored. The reconnect fixture now holds the second socket open until the client explicitly acknowledges observing the recovered session, with a bounded deadline. Production transport behavior and Android owned gateway are unchanged. Stable signing remains mandatory; Build 7 independently failed because the original signing key secret was absent. The fix requires a fresh CI result.
