@@ -61,6 +61,18 @@ mod tests {
     }
 
     #[test]
+    fn custom_origin_validation() {
+        for url in [OWNED_GATEWAY_ORIGIN, "https://mcp.example.com", "https://mcp.example.com/"] {
+            assert!(valid_gateway_origin(url));
+        }
+        for url in ["", "http://mcp.example.com", "https://user@mcp.example.com", "https://mcp.example.com/api/mcp",
+            "https://mcp.example.com?foo=1", "https://mcp.example.com#fragment", "https://127.0.0.1",
+            "https://mcp.example.com:443", "https://localhost", "https://-bad.example.com"] {
+            assert!(!valid_gateway_origin(url));
+        }
+    }
+
+    #[test]
     fn strict_gateway_inputs() {
         assert!(valid_code(&"Z_2-".repeat(8)));
         assert!(!valid_code("abc"));
@@ -142,4 +154,17 @@ pub fn valid_endpoint(s: &str) -> bool {
         && label
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Only a bare HTTPS DNS origin may receive a gateway registration.
+pub fn valid_gateway_origin(s: &str) -> bool {
+    let Some(host) = s.strip_prefix("https://") else { return false; };
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if host.len() > 253 || !host.contains('.') { return false; }
+    if !host.rsplit('.').next().is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_alphabetic())) {
+        return false;
+    }
+    host.split('.').all(|label| (1..=63).contains(&label.len())
+        && !label.starts_with('-') && !label.ends_with('-')
+        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }

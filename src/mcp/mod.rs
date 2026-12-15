@@ -569,8 +569,9 @@ impl Mcp {
         }
         #[cfg(target_os = "android")]
         {
-            (self.settings.gateway_enabled && policy::valid_code(&self.settings.gateway_code))
-                .then(|| format!("{}/api/mcp/{}", policy::OWNED_GATEWAY_ORIGIN, self.settings.gateway_code))
+            (self.settings.gateway_enabled && policy::valid_code(&self.settings.gateway_code)
+                && policy::valid_gateway_origin(&self.settings.gateway_origin))
+                .then(|| format!("{}/api/mcp/{}", self.settings.gateway_origin.trim_end_matches('/'), self.settings.gateway_code))
         }
         #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         {

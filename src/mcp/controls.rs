@@ -115,7 +115,27 @@ impl Editor {
         }
         ui.add_space(8.);
         ui.strong("Kyn-X permanent MCP");
-        ui.label(super::gateway::ORIGIN);
+        ui.label(&self.mcp.settings.gateway_origin);
+        ui.collapsing("Custom MCP gateway", |ui| {
+            ui.small("Use only a compatible gateway you control. It receives your private connection identity. Stop MCP before applying changes.");
+            if self.mcp.wanted() { ui.small("Turn MCP off to change the gateway."); return; }
+            let id = egui::Id::new("custom_gateway_origin");
+            let mut input = ui.ctx().data(|d| d.get_temp::<String>(id))
+                .unwrap_or_else(|| self.mcp.settings.gateway_origin.clone());
+            ui.add(egui::TextEdit::singleline(&mut input).char_limit(260).hint_text("https://your-gateway.example"));
+            let valid = super::policy::valid_gateway_origin(input.trim());
+            if ui.add_enabled(valid, egui::Button::new("Apply custom gateway")).clicked() {
+                self.mcp.settings.gateway_origin = input.trim().trim_end_matches('/').to_owned();
+                *changed = true;
+            }
+            if ui.button("Restore my Vercel default").clicked() {
+                input = super::gateway::ORIGIN.into();
+                self.mcp.settings.gateway_origin = input.clone();
+                *changed = true;
+            }
+            if !valid { ui.small("Enter a bare HTTPS domain; no /api/mcp suffix."); }
+            ui.ctx().data_mut(|d| d.insert_temp(id, input));
+        });
         ui.small("Private URL generated and saved on this device. Use a trusted network; the tunnel provider terminates TLS.");
         if let Some(g) = &self.mcp.gateway { ui.label(g.status()); }
         if let Some(url) = self.mcp.url() {
@@ -137,6 +157,7 @@ impl Editor {
             let code = super::policy::imported_gateway_code(&input).map(str::to_owned);
             if ui.add_enabled(code.is_some(), egui::Button::new("Use this URL")).clicked() {
                 if let Some(code) = code {
+                    self.mcp.settings.gateway_origin = super::gateway::ORIGIN.into();
                     self.mcp.settings.gateway_code = code;
                     self.mcp.settings.gateway_enabled = true;
                     self.mcp.settings.require_token = true;
@@ -292,7 +313,7 @@ impl Editor {
         }
         ui.horizontal_wrapped(|ui| {
             let o = &mut self.mcp.observer;
-            ui.checkbox(&mut o.spectate, "Spectate selections and edits");
+            ui.checkbox(&mut o.spectate, "AI Control Cursor");
             ui.add_enabled(
                 o.spectate,
                 egui::Checkbox::new(&mut o.follow, "Follow camera"),
