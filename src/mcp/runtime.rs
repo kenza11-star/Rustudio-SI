@@ -305,6 +305,8 @@ mod tests {
         let mut app = editor(&ctx);
         let ed = &mut app.ed;
         ed.mcp.observer.spectate = true;
+        ed.mcp.observer.follow = false;
+        let selection_before = ed.game.doc.selection.clone();
         ed.mcp.runtime.paused = true;
         let rx = submit(
             ed,
@@ -325,16 +327,38 @@ mod tests {
             .unwrap()
             .after
             .contains("Observed"));
-        assert_eq!(
-            ed.game.doc.selection[0],
-            crate::mcp::tree::resolve(&ed.game.doc, "Workspace.Observed").unwrap()
-        );
+        let observed = crate::mcp::tree::resolve(&ed.game.doc, "Workspace.Observed").unwrap();
+        assert!(ed.mcp.observer.has_marker(observed), "successful create must be observable");
+        assert_eq!(ed.game.doc.selection, selection_before, "passive spectator must preserve user selection");
         assert!(ed.guarded_undo().is_some());
         let ws = ed.game.doc.workspace().unwrap();
         ed.game
             .doc
             .insert(ws, rbx_dom_weak::InstanceBuilder::new("Folder"));
         assert!(ed.guarded_undo().is_none());
+    }
+
+    #[test]
+    fn camera_follow_selects_only_when_navigation_is_idle() {
+        let ctx = egui::Context::default();
+        let mut app = editor(&ctx);
+        let ed = &mut app.ed;
+        ed.mcp.observer.spectate = true;
+        ed.mcp.observer.follow = true;
+        let rx = submit(ed, "create_instance", json!({"parent":"Workspace","class":"Part","name":"Followed"}));
+        ed.pump(&ctx);
+        let response = rx.try_recv().unwrap();
+        assert!(!response.is_error, "{}", response.summary());
+        let followed = crate::mcp::tree::resolve(&ed.game.doc, "Workspace.Followed").unwrap();
+        assert_eq!(ed.game.doc.selection.as_slice(), &[followed]);
+        ed.mobile_ui.joystick_active = true;
+        let rx = submit(ed, "create_instance", json!({"parent":"Workspace","class":"Part","name":"WhileMoving"}));
+        ed.pump(&ctx);
+        let response = rx.try_recv().unwrap();
+        assert!(!response.is_error, "{}", response.summary());
+        let moving = crate::mcp::tree::resolve(&ed.game.doc, "Workspace.WhileMoving").unwrap();
+        assert!(ed.mcp.observer.has_marker(moving));
+        assert_eq!(ed.game.doc.selection.as_slice(), &[followed]);
     }
 
     #[test]

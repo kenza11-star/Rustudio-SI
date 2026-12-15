@@ -22,6 +22,13 @@ pub struct Observer {
     pub instant_cursor: bool,
 }
 
+#[cfg(test)]
+impl Observer {
+    pub(super) fn has_marker(&self, target: Ref) -> bool {
+        self.markers.iter().any(|m| m.r == target)
+    }
+}
+
 pub struct Change {
     pub before: String,
     pub after: String,

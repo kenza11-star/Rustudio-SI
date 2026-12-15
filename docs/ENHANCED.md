@@ -64,3 +64,7 @@ The MCP window uses a compact default size on mobile, is movable, resizable and 
 
 
 The collapsed window title reports the actual outstanding call count. Runtime includes recovery snapshot status, last successful age, errors, manual local recovery save and the existing Auto Saves browser. Copy MCP prefers the enabled permanent private URL outside the direct connection JSON page. Android orientation controls no longer advertise portrait/auto, and the separate Assistant toolbar button is suppressed. Spectator mode no longer takes selection or opens a script merely to observe; camera follow is opt-in and yields to active touch navigation. Per-session write blocking, docking presets and exact model detection are not implemented by this patch.
+
+
+### Preview APK provenance
+The Android workflow supports manual dispatch and a narrowly scoped push trigger when its own workflow file changes on enhanced-live-runtime-v2. It builds ARM64 by default, requires the targeted regression job first, and includes BUILD-INFO.txt and the exact commit in the artifact name. Debug preview version names include the workflow build number. Release publishing still requires signing secrets and main. Debug builds may be signed by different ephemeral runner keys: do not uninstall an existing installation with unsaved work. Back up projects and use a stable private signing key for future in-place updates. The spectator regression now checks passive selection preservation and marker emission, with a separate explicit camera-follow and navigation case.

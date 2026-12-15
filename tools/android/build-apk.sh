@@ -168,7 +168,7 @@ done
 # 2. Prepare AndroidManifest.xml with version placeholders filled.
 sed \
     -e "s/@VERSION_CODE@/$VERSION_CODE/g" \
-    -e "s/@VERSION_NAME@/$VERSION/g" \
+    -e "s/@VERSION_NAME@/${VERSION}${ANDROID_VERSION_NAME_SUFFIX:-}/g" \
     "$ROOT/tools/android/AndroidManifest.xml" > "$STAGE/AndroidManifest.xml"
 
 # 3. Stage launcher icons from existing assets/icons/.

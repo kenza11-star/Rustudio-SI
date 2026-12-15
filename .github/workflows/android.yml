@@ -1,7 +1,11 @@
 name: Android APK
 
-# Manual trigger only so private repo runs never burn Actions minutes on normal pushes.
+# Manual builds remain available. A change to this workflow on the upgrade branch
+# also starts one ARM64 preview build, without requiring release-signing secrets.
 on:
+  push:
+    branches: [enhanced-live-runtime-v2]
+    paths: ['.github/workflows/android.yml']
   workflow_dispatch:
     inputs:
       publish:
@@ -18,6 +22,8 @@ on:
           - armeabi-v7a
           - x86_64
           - universal
+
+run-name: Android APK · ${{ github.ref_name }} · build ${{ github.run_number }}
 
 permissions:
   contents: read
@@ -43,6 +49,7 @@ jobs:
       - run: |
           cargo test --locked -p rustudio --lib -- mcp:: autosave:: native_loop::
   android-build:
+    needs: regression
     timeout-minutes: 100
     runs-on: ubuntu-latest
     steps:
@@ -90,8 +97,11 @@ jobs:
             echo "Publish only from main" >&2
             exit 1
           fi
+          if [[ "$SIGNED" != true ]]; then
+            export ANDROID_VERSION_NAME_SUFFIX="-si.${GITHUB_RUN_NUMBER}"
+          fi
           chmod +x tools/android/build-apk.sh
-          case "${{ inputs.abi }}" in
+          case "${{ inputs.abi || 'arm64-v8a' }}" in
             armeabi-v7a) tools/android/build-apk.sh --arm32 ;;
             x86_64)      tools/android/build-apk.sh --x86_64 ;;
             universal)   tools/android/build-apk.sh --universal ;;
@@ -99,11 +109,16 @@ jobs:
           esac
 
       - name: Verify APK contents and signature
-        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi }}.apk)" "${{ inputs.abi }}"
+        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk)" "${{ inputs.abi || 'arm64-v8a' }}"
+      - name: Record build provenance
+        run: |
+          printf 'Commit: %s\nBranch: %s\nRun: %s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" > target/android/BUILD-INFO.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: rustudio-android-${{ inputs.abi }}
-          path: target/android/rustudio-*-${{ inputs.abi }}.apk
+          name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}-${{ github.sha }}
+          path: |
+            target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk
+            target/android/BUILD-INFO.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -119,12 +134,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: rustudio-android-${{ inputs.abi }}
+          name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}-${{ github.sha }}
           path: release/
       - name: Publish corresponding GPL source and APK
         env:
           GH_TOKEN: ${{ github.token }}
-          ABI: ${{ inputs.abi }}
+          ABI: ${{ inputs.abi || 'arm64-v8a' }}
         run: |
           set -euo pipefail
           tag="enhanced-$GITHUB_RUN_NUMBER"
