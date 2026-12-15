@@ -90,3 +90,7 @@ Cancel queued calls per client from Client access & workload; only unstarted cal
 ### Reconnect regression fixture
 
 Build 8 compiled and ran 75 tests: 73 passed, one failed in the simulated zombie WebSocket reconnect, one live external relay smoke test was ignored. The reconnect fixture now holds the second socket open until the client explicitly acknowledges observing the recovered session, with a bounded deadline. Production transport behavior and Android owned gateway are unchanged. Stable signing remains mandatory; Build 7 independently failed because the original signing key secret was absent. The fix requires a fresh CI result.
+
+### Build 10: preview signing restored on request
+
+Build 9 passed 74 regression tests with zero failures and one external relay smoke test ignored; Android packaging failed because the original signing secret was missing. Automatic branch builds and default manual artifact builds now explicitly use debug preview signing. A normal Android APK still requires a certificate. Stable signing remains available when selected and is mandatory for publication from main. There is no automatic fallback after stable signing is requested. BUILD-INFO.txt records the signing mode. A preview is not guaranteed to update a previous APK in place. Never delete a working installation before exporting projects. All regression and APK verification gates remain enabled.

@@ -72,5 +72,5 @@ The rest of `docs/`:
 - Canonical development branch: enhanced-live-runtime-v2. Use main only after verifying it carries the MCP-only baseline. Never build from upgrade/android-editor-v2 or build/android-ai-cursor-7f22a1a; these are obsolete non-MCP-only previews.
 - Android provider Assistant, API-key screens, BYOK workers and upstream remote relay must remain disabled. External agents connect through MCP. Do not add direct model APIs.
 - Keep default origin https://rustudio-seven.vercel.app, custom compatible gateway, persisted private connection identity, no manual code required, and existing authentication/permission checks. Cursor is observation-only, not a permission bypass.
-- Preserve Android package ID and original signing key; never silently substitute debug signing for stable updates. Never instruct uninstall before project export.
+- Preserve Android package ID and original signing key for stable updates; never silently substitute debug signing after stable signing is requested. The owner explicitly permits debug preview artifacts without signing secrets. Label previews clearly and never instruct uninstall before project export.
 - Run regression, verify exact commit and APK provenance, and label unfinished or untested changes honestly.

@@ -1,7 +1,7 @@
 name: Android APK
 
-# MCP-only build: deterministic reconnect regression; stable signing required
-# for automatic builds. Debug previews require explicit manual selection.
+# MCP-only Android preview builds run without signing secrets.
+# Stable signing remains explicit and mandatory for release publication.
 on:
   push:
     branches: [enhanced-live-runtime-v2]
@@ -13,9 +13,9 @@ on:
         type: boolean
         default: false
       stable_signing:
-        description: Use the existing permanent signing key for in-place updates
+        description: Use the existing permanent signing key for in-place updates (optional for previews)
         type: boolean
-        default: true
+        default: false
       abi:
         description: Target ABI (arm64-v8a for 64-bit devices, armeabi-v7a for 32-bit ARM devices, x86_64 for emulator, universal for arm64+x86_64)
         required: false
@@ -82,11 +82,11 @@ jobs:
 
       - name: Build Android APK
         env:
-          SIGNED: ${{ github.event_name == 'push' || inputs.stable_signing || inputs.publish }}
-          SIGNING_KEY: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_PASS || '' }}
-          ANDROID_KEY_PASS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_PASS || '' }}
-          ANDROID_KEY_ALIAS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_ALIAS || '' }}
+          SIGNED: ${{ inputs.stable_signing || inputs.publish }}
+          SIGNING_KEY: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_PASS || '' }}
+          ANDROID_KEY_PASS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_PASS || '' }}
+          ANDROID_KEY_ALIAS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_ALIAS || '' }}
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018"
@@ -103,6 +103,7 @@ jobs:
             export ANDROID_VERSION_CODE=$((1200000 + GITHUB_RUN_NUMBER))
           fi
           if [[ "$SIGNED" != true ]]; then
+            echo "::warning::Preview APK uses debug signing; installing over an existing APK is not guaranteed."
             export ANDROID_VERSION_NAME_SUFFIX="-si.${GITHUB_RUN_NUMBER}"
           fi
           chmod +x tools/android/build-apk.sh
@@ -117,7 +118,7 @@ jobs:
         run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk)" "${{ inputs.abi || 'arm64-v8a' }}"
       - name: Record build provenance
         run: |
-          printf 'Commit: %s\nBranch: %s\nRun: %s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" > target/android/BUILD-INFO.txt
+          printf 'Commit: %s\nBranch: %s\nRun: %s\nSigning: %s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" "${{ (inputs.stable_signing || inputs.publish) && 'stable' || 'debug-preview' }}" > target/android/BUILD-INFO.txt
       - uses: actions/upload-artifact@v4
         with:
           name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}-${{ github.sha }}
