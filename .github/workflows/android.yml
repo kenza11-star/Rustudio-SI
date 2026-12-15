@@ -2,6 +2,7 @@ name: Android APK
 
 # Manual builds remain available. A change to this workflow on the upgrade branch
 # also starts one ARM64 preview build, without requiring release-signing secrets.
+# Build 3: owned gateway only; validate the exact commit before packaging.
 on:
   push:
     branches: [enhanced-live-runtime-v2]

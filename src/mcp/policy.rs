@@ -50,6 +50,17 @@ mod tests {
     }
 
     #[test]
+    fn import_accepts_only_our_gateway() {
+        let code = format!("rs_{}", "a".repeat(32));
+        let url = format!("{OWNED_GATEWAY_ORIGIN}/api/mcp/{code}");
+        assert_eq!(imported_gateway_code(&url), Some(code.as_str()));
+        assert_eq!(imported_gateway_code(&code), Some(code.as_str()));
+        assert!(imported_gateway_code(&format!("{url}?x=1")).is_none());
+        assert!(imported_gateway_code(&format!("https://other.example/api/mcp/{code}")).is_none());
+        assert!(imported_gateway_code("https://rustudio-seven.vercel.app.evil/api/mcp/abc").is_none());
+    }
+
+    #[test]
     fn strict_gateway_inputs() {
         assert!(valid_code(&"Z_2-".repeat(8)));
         assert!(!valid_code("abc"));
@@ -97,6 +108,16 @@ pub fn recoverable(tool: &str, saved: Option<&str>, current: Option<&str>) -> bo
     saved.is_some()
         && saved == current
         && matches!(tool, "get_tree" | "get_properties" | "get_source")
+}
+
+pub const OWNED_GATEWAY_ORIGIN: &str = "https://rustudio-seven.vercel.app";
+
+/// Accept only an exact URL on our gateway, or an existing private code.
+pub fn imported_gateway_code(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let prefix = "https://rustudio-seven.vercel.app/api/mcp/";
+    let key = input.strip_prefix(prefix).unwrap_or(input);
+    valid_code(key).then_some(key)
 }
 
 pub fn valid_code(s: &str) -> bool {

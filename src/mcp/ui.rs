@@ -215,7 +215,22 @@ impl Editor {
         if let Some(e) = &self.mcp.error {
             return (theme::error(), "Error", format!("Couldn't start: {e}"));
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "android")]
+        {
+            if !self.mcp.confirm.is_empty() {
+                return (theme::warn(), "Waiting approval", format!("{} call(s) waiting for approval", self.mcp.confirm.len()));
+            }
+            if !self.mcp.wanted() { return (theme::text_dim(), "Off", "Kyn-X MCP is off".into()); }
+            let Some(g) = &self.mcp.gateway else {
+                return (theme::warn(), "Starting", "Kyn-X gateway not registered".into());
+            };
+            let status = g.status();
+            if status.starts_with("Registered") {
+                return (STUDIO_GREEN, "Registered", format!("Kyn-X MCP · {} recent client(s) · {status}", self.mcp.clients().len()));
+            }
+            return (theme::warn(), "Connecting", format!("Kyn-X MCP · {status}"));
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         {
             if !self.mcp.auth_requests.is_empty() {
                 let n = self.mcp.auth_requests.len();
@@ -267,7 +282,9 @@ impl Editor {
             let port = self.mcp.port().unwrap_or(self.mcp.settings.port);
             format!("http://127.0.0.1:{port}/mcp")
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "android")]
+        { self.mcp.url().unwrap_or_default() }
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         {
             self.mcp
                 .url()
@@ -708,19 +725,20 @@ impl Editor {
                 *want_close = true;
             }
             ui.add_space(6.0);
-            let copy_key = if self.mcp.tab == Tab::Connect { "footer_json" } else { "footer_url" };
+            let copy_key = if self.mcp.tab == Tab::Connect && !permanent { "footer_json" } else { "footer_url" };
             let copy_label = if is_recently_copied(ui.ctx(), copy_key) {
                 "Copied!"
-            } else if self.mcp.tab == Tab::Connect {
-                "Copy JSON"
             } else if permanent {
                 "Copy MCP"
+            } else if self.mcp.tab == Tab::Connect {
+                "Copy JSON"
             } else {
                 "Copy URL"
             };
             if secondary_btn(ui, copy_label, if narrow { 82.0 } else { 94.0 }, touch_sized).clicked() {
                 let url = self.mcp_current_url();
-                if self.mcp.tab == Tab::Connect {
+                if url.is_empty() { return; }
+                if self.mcp.tab == Tab::Connect && !permanent {
                     let token = self.mcp.settings.require_token.then_some(self.mcp.settings.token.as_str());
                     copy_text(ui.ctx(), snippets(&url, token).json_http);
                 } else {
@@ -802,7 +820,9 @@ impl Editor {
         setting_row(ui, narrow, "Protocol", |ui| {
             #[cfg(target_arch = "wasm32")]
             ui.label(RichText::new("Streamable HTTP (WebSocket relay + OAuth 2.1)").size(12.5).color(theme::text()));
-            #[cfg(any(target_os = "ios", target_os = "android"))]
+            #[cfg(target_os = "android")]
+            ui.label(RichText::new("Streamable HTTP · Kyn-X gateway").size(12.5).color(theme::text()));
+            #[cfg(target_os = "ios")]
             ui.label(RichText::new("Streamable HTTP (Local 127.0.0.1 + Cloud Relay)").size(12.5).color(theme::text()));
             #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
             ui.label(RichText::new("Streamable HTTP (127.0.0.1)").size(12.5).color(theme::text()));
@@ -838,7 +858,7 @@ impl Editor {
             ui.add_space(8.0);
         }
 
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         {
             let url = self.mcp_current_url();
             setting_row(ui, narrow, "Endpoint URL", |ui| {
@@ -873,10 +893,14 @@ impl Editor {
 
         section_heading(ui, "Authentication");
         ui.add_space(8.0);
+        #[cfg(target_os = "android")]
+        ui.small("Local MCP authentication is always enabled. Remote MCP uses the private URL and an automatically managed tunnel token.");
+        #[cfg(not(target_os = "android"))]
         setting_row(ui, narrow, "Require Token", |ui| {
             changed |= toggle_row(ui, &mut self.mcp.settings.require_token, None, touch_sized);
         });
         ui.add_space(8.0);
+        #[cfg(not(target_os = "android"))]
         setting_row(ui, narrow, "Bearer Token", |ui| {
             let shown = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("mcp_show_token"))).unwrap_or(false);
             let t = self.mcp.settings.token.clone();
@@ -1028,6 +1052,33 @@ impl Editor {
     }
 
     fn mcp_connect_ui(&mut self, ui: &mut egui::Ui, touch_sized: bool) {
+        if cfg!(target_os = "android") {
+            ui.strong("Kyn-X permanent MCP");
+            ui.label(super::policy::OWNED_GATEWAY_ORIGIN);
+            ui.small("Copy your private URL into Claude, ChatGPT or Codex once. Reuse it after tunnel changes.");
+            if let Some(url) = self.mcp.url() {
+                if primary_btn(ui, "Copy MCP URL", 130.0, touch_sized).clicked() {
+                    copy_text(ui.ctx(), url.clone());
+                    mark_copied(ui.ctx(), "owned_mcp_url");
+                }
+                if is_recently_copied(ui.ctx(), "owned_mcp_url") { ui.small("Copied"); }
+                if secondary_small_btn(ui, "Copy MCP JSON", touch_sized).clicked() {
+                    copy_text(ui.ctx(), snippets(&url, None).json_http);
+                }
+            } else { ui.small("No permanent identity available."); }
+            ui.small("No upstream RuStudio relay or provider API keys. Keep the private URL secret.");
+            ui.collapsing("Local advanced connection", |ui| {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    let local_url = self.mcp.local_url();
+                    let token = self.mcp.settings.token.as_str();
+                    if ui.button("Copy authenticated local JSON").clicked() {
+                        copy_text(ui.ctx(), snippets(&local_url, Some(token)).json_http);
+                    }
+                }
+            });
+            return;
+        }
         let url = self.mcp_current_url();
         let token = self.mcp.settings.require_token.then_some(self.mcp.settings.token.as_str());
         let sn = snippets(&url, token);

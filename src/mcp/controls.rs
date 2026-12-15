@@ -114,21 +114,38 @@ impl Editor {
             ui.label("Low memory: minimized edits will be rejected before execution.");
         }
         ui.add_space(8.);
-        ui.collapsing("Permanent MCP gateway",|ui|{
-            ui.label(super::gateway::ORIGIN);
-            ui.small("Enter your private connect code. LocalTunnel terminates HTTPS and forwards requests over unencrypted TCP. Enable only on a trusted network. Anyone with this URL can use enabled tools.");
-            let s=&mut self.mcp.settings;
-            if ui.add_enabled(!s.gateway_enabled,egui::TextEdit::singleline(&mut s.gateway_code).password(true).char_limit(128).hint_text("Private connect code")).changed(){*changed=true}
-            let valid=super::policy::valid_code(&s.gateway_code);
-            if !valid {ui.small("Use 32–128 letters, digits, underscores or hyphens.");}
-            if !s.require_token {ui.small("Enable the bearer token to use this gateway.");}
-            *changed|=ui.add_enabled(s.gateway_enabled || (s.require_token && valid),egui::Checkbox::new(&mut s.gateway_enabled,"Enable permanent URL")).changed();
-            if let Some(g)=&self.mcp.gateway{
-                ui.label(g.status());
+        ui.strong("Kyn-X permanent MCP");
+        ui.label(super::gateway::ORIGIN);
+        ui.small("Private URL generated and saved on this device. Use a trusted network; the tunnel provider terminates TLS.");
+        if let Some(g) = &self.mcp.gateway { ui.label(g.status()); }
+        if let Some(url) = self.mcp.url() {
+            if ui.button("Copy permanent MCP URL").clicked() {
+                super::ui::copy_text(ui.ctx(), url);
             }
-            if valid && ui.button("Copy permanent MCP URL").clicked(){
-                super::ui::copy_text(ui.ctx(),format!("{}/api/mcp/{}",super::gateway::ORIGIN,s.gateway_code));
+        } else {
+            ui.small("Gateway identity unavailable. Check settings storage.");
+        }
+        ui.collapsing("Use existing permanent URL (optional)", |ui| {
+            ui.small("Only needed once when moving from another installation. Stop the old MCP server first.");
+            if self.mcp.wanted() {
+                ui.small("Turn MCP Server off above before importing.");
+                return;
             }
+            let id = egui::Id::new("mcp_import_private_url");
+            let mut input = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+            ui.add(egui::TextEdit::singleline(&mut input).password(true).char_limit(256).hint_text("Paste old permanent URL"));
+            let code = super::policy::imported_gateway_code(&input).map(str::to_owned);
+            if ui.add_enabled(code.is_some(), egui::Button::new("Use this URL")).clicked() {
+                if let Some(code) = code {
+                    self.mcp.settings.gateway_code = code;
+                    self.mcp.settings.gateway_enabled = true;
+                    self.mcp.settings.require_token = true;
+                    *changed = true;
+                    input.clear();
+                }
+            }
+            if ui.button("Clear").clicked() { input.clear(); }
+            ui.ctx().data_mut(|d| d.insert_temp(id, input));
         });
         ui.add_space(12.);
         ui.separator();

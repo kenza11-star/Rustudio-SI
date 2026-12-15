@@ -179,6 +179,29 @@ pub fn path() -> Option<PathBuf> {
 }
 
 impl McpSettings {
+    /// Provision the private identity once. Preserve valid imported identities.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn prepare_owned_gateway(&mut self) -> Result<bool, String> {
+        let changed = !self.gateway_enabled || !self.require_token
+            || !super::policy::valid_code(&self.gateway_code);
+        if !super::policy::valid_code(&self.gateway_code) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use std::io::Read;
+                let mut bytes = [0u8; 32];
+                std::fs::File::open("/dev/urandom")
+                    .and_then(|mut file| file.read_exact(&mut bytes))
+                    .map_err(|_| "Secure gateway identity generation failed".to_string())?;
+                self.gateway_code = format!("rs_{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+            #[cfg(target_arch = "wasm32")]
+            return Err("Native gateway identity is unavailable".into());
+        }
+        self.gateway_enabled = true;
+        self.require_token = true;
+        Ok(changed)
+    }
+
     /// The saved settings (defaults when there are none), with a token (and
     /// web session id) made if there wasn't one.
     pub fn load(file: Option<&std::path::Path>) -> McpSettings {
@@ -295,6 +318,32 @@ mod tests {
         assert_eq!(s.confirm, Confirm::Live);
         assert_eq!(s.token.len(), 32);
         assert_ne!(s.token, new_token());
+    }
+
+    #[test]
+    fn owned_gateway_preserves_existing_identity_and_master_switch() {
+        let mut s = McpSettings::default();
+        let code = format!("rs_{}", "a".repeat(32));
+        s.gateway_code = code.clone();
+        s.require_token = false;
+        assert!(s.prepare_owned_gateway().unwrap());
+        assert!(s.gateway_enabled && s.require_token && !s.enabled);
+        assert_eq!(s.gateway_code, code);
+        assert!(!s.prepare_owned_gateway().unwrap());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+    #[test]
+    fn new_owned_gateway_keys_are_random_and_stable() {
+        let mut a = McpSettings::default();
+        let mut b = McpSettings::default();
+        assert!(a.prepare_owned_gateway().unwrap());
+        assert!(b.prepare_owned_gateway().unwrap());
+        assert!(super::super::policy::valid_code(&a.gateway_code));
+        assert_ne!(a.gateway_code, b.gateway_code);
+        let key = a.gateway_code.clone();
+        assert!(!a.prepare_owned_gateway().unwrap());
+        assert_eq!(a.gateway_code, key);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-pub const ORIGIN: &str = "https://rustudio-seven.vercel.app";
+pub const ORIGIN: &str = policy::OWNED_GATEWAY_ORIGIN;
 const REGISTER: &str = "https://rustudio-seven.vercel.app/api/register";
 
 struct Worker {
@@ -42,6 +42,7 @@ impl Mcp {
         let code = &self.settings.gateway_code;
         if !self.settings.gateway_enabled
             || !self.wanted()
+            || self.error.is_some()
             || !self.settings.require_token
             || !policy::valid_code(code)
             || self.runtime.taken

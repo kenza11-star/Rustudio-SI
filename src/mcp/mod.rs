@@ -419,7 +419,18 @@ impl Mcp {
         {
             let file = if keep || std::env::var_os("RUSTUDIO_MCP_SETTINGS").is_some() { settings::path() } else { None };
             self.settings = McpSettings::load(file.as_deref());
-            // A token made now is kept, so the snippet stays valid.
+            // Android SI uses only the owned gateway. Persist identity before networking.
+            #[cfg(target_os = "android")]
+            if let Some(f) = &file {
+                let result = self.settings.prepare_owned_gateway().and_then(|changed| {
+                    if changed || !f.exists() { self.settings.save(f) } else { Ok(()) }
+                });
+                if let Err(e) = result {
+                    self.settings.gateway_enabled = false;
+                    self.error = Some(format!("Could not prepare permanent MCP: {e}"));
+                }
+            }
+            #[cfg(not(target_os = "android"))]
             if let Some(f) = &file {
                 if !f.exists() {
                     let _ = self.settings.save(f);
@@ -556,7 +567,12 @@ impl Mcp {
         {
             self.port().map(|p| format!("http://127.0.0.1:{p}/mcp"))
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "android")]
+        {
+            (self.settings.gateway_enabled && policy::valid_code(&self.settings.gateway_code))
+                .then(|| format!("{}/api/mcp/{}", policy::OWNED_GATEWAY_ORIGIN, self.settings.gateway_code))
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         {
             self.web
                 .as_ref()
@@ -645,7 +661,7 @@ impl Mcp {
         }
     }
 
-    #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     fn sync_server_web(&mut self, ctx: &egui::Context, info: &J) {
         let want = self.wanted();
         if self
@@ -792,7 +808,7 @@ impl crate::app::Editor {
         self.mcp.init(keep);
         #[cfg(not(target_arch = "wasm32"))]
         self.mcp.sync_server(ctx);
-        #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         {
             let info = self.mcp_session_json(0);
             self.mcp.sync_server_web(ctx, &info);
