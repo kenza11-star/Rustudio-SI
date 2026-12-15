@@ -20,7 +20,7 @@ use std::net::{TcpListener, TcpStream};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 
@@ -291,14 +291,14 @@ pub(super) fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex
         };
         let close = req.header("connection").is_some_and(|c| c.eq_ignore_ascii_case("close"));
         if stop.load(Ordering::Acquire) { return; }
-        if handle(&req, &mut out, tx, shared, tunnel_token).is_err() || close {
+        if handle(&req, &mut out, tx, shared, stop, tunnel_token).is_err() || close {
             return;
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tunnel_token: Option<&str>) -> std::io::Result<()> {
+fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, stop: &AtomicBool, tunnel_token: Option<&str>) -> std::io::Result<()> {
     let path = req.path.split('?').next().unwrap_or("");
     if !origin_allowed(req.header("origin")) {
         return respond(out, "403 Forbidden", &[], b"Origin not allowed");
@@ -347,7 +347,7 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
                 })
                 .unwrap_or_else(|| "client".into());
             let info = shared.lock().unwrap().info.clone();
-            let mut call = |tool: &str, args: J| call_editor(tx, shared, tool, args, &client);
+            let mut call = |tool: &str, args: J| call_editor(tx, shared, stop, tool, args, &client);
             let reply = handle_message(&msg, &info, &mut call);
             let mut headers = vec![("Content-Type", "application/json".to_string())];
             if let Some(mut name) = reply.initialized {
@@ -370,7 +370,10 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: J, client: &str) -> ToolResult {
+fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, stop: &AtomicBool, tool: &str, args: J, client: &str) -> ToolResult {
+    if stop.load(Ordering::Acquire) {
+        return ToolResult::error("MCP transport stopped before dispatch.");
+    }
     let (reply, rx) = channel();
     if tx.send(Job { tool: tool.to_string(), args, client: client.to_string(), reply: ReplySink::Channel(reply) }).is_err() {
         return ToolResult::error("rustudio's MCP server stopped");
@@ -378,7 +381,60 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
     if let Some(ctx) = shared.lock().unwrap().ctx.clone() {
         crate::native_loop::wake(&ctx);
     }
-    rx.recv_timeout(CALL_TIMEOUT).unwrap_or_else(|_| ToolResult::error("rustudio didn't answer the call (the window closed, or its frame loop is stuck)"))
+    await_editor_reply(rx, stop, CALL_TIMEOUT)
+}
+
+// Stopping a transport must release its worker without waiting for a long
+// tool deadline. A dispatched mutation may still finish; never imply rollback.
+#[cfg(not(target_arch = "wasm32"))]
+fn await_editor_reply(rx: Receiver<ToolResult>, stop: &AtomicBool, timeout: Duration) -> ToolResult {
+    let started = Instant::now();
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return ToolResult::error("MCP transport stopped during the call. Outcome unknown; inspect the project before retrying.");
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return ToolResult::error("Editor reply timed out. Outcome unknown; inspect the project before retrying.");
+        }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(250))) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return ToolResult::error("Editor stopped before returning a result. Outcome unknown.");
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stop_reply_tests {
+    use super::*;
+
+    #[test]
+    fn stopped_transport_releases_waiter_without_claiming_rollback() {
+        let (_tx, rx) = channel();
+        let result = await_editor_reply(rx, &AtomicBool::new(true), Duration::from_secs(1200));
+        assert!(result.is_error);
+        assert!(result.summary().contains("Outcome unknown"));
+    }
+
+    #[test]
+    fn completed_reply_is_preserved() {
+        let (tx, rx) = channel();
+        tx.send(ToolResult::text("saved")).unwrap();
+        let result = await_editor_reply(rx, &AtomicBool::new(false), Duration::from_secs(1));
+        assert!(!result.is_error);
+        assert_eq!(result.summary(), "saved");
+    }
+
+    #[test]
+    fn timeout_never_claims_a_mutation_was_cancelled() {
+        let (_tx, rx) = channel();
+        let result = await_editor_reply(rx, &AtomicBool::new(false), Duration::ZERO);
+        assert!(result.is_error);
+        assert!(result.summary().contains("Outcome unknown"));
+    }
 }
 
 pub struct Reply {

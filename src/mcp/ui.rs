@@ -375,12 +375,23 @@ impl Editor {
             let narrow = safe.width() < 640.0 || safe.height() < 500.0 || rustudio_core::rustudio_settings::mobile_ui();
             let pad = if narrow { Vec2::new(12.0, 12.0) } else { Vec2::splat(40.0) };
             let max_size = (safe.size() - pad).max(Vec2::new(260.0, 220.0));
-            let def_size = if narrow {
+            // On landscape phones keep part of the 3D viewport visible.
+            // Portrait and very short displays retain the original compact layout.
+            let floating = narrow && safe.width() >= 580.0 && safe.width() > safe.height()
+                && safe.height() >= 340.0;
+            let def_size = if floating {
+                Vec2::new((safe.width() * 0.72).clamp(420.0, 680.0),
+                    (safe.height() * 0.80).max(260.0)).min(max_size)
+            } else if narrow {
                 max_size
             } else {
                 Vec2::new(820.0, 580.0).min(max_size)
             };
-            let def_pos = safe.center() - def_size * 0.5;
+            let def_pos = if floating {
+                Pos2::new(safe.max.x - def_size.x - 16.0, safe.center().y - def_size.y * 0.5)
+            } else {
+                safe.center() - def_size * 0.5
+            };
 
             let mut open = true;
             let mut want_close = false;
@@ -393,7 +404,7 @@ impl Editor {
                 .constrain_to(safe)
                 .max_size(max_size)
                 .resizable(!narrow)
-                .movable(!narrow)
+                .movable(!narrow || floating)
                 .collapsible(false)
                 .frame(
                     egui::Frame::window(&ctx.global_style())
@@ -401,7 +412,9 @@ impl Editor {
                         .inner_margin(egui::Margin::ZERO)
                         .stroke(Stroke::new(1.0, theme::divider())),
                 );
-            win = if narrow {
+            win = if floating {
+                win.default_pos(def_pos).fixed_size(def_size)
+            } else if narrow {
                 win.fixed_pos(def_pos).fixed_size(def_size)
             } else {
                 win.default_pos(def_pos)
@@ -1502,6 +1515,11 @@ mod tests {
                 panel.min.x >= -0.5 && panel.min.y >= -0.5 && panel.max.x <= w + 0.5 && panel.max.y <= h + 0.5,
                 "panel {panel:?} overflowed {w}x{h}"
             );
+
+            if w > h {
+                assert!(panel.width() < w * 0.90,
+                    "landscape MCP panel must leave the viewport visible: {panel:?}");
+            }
 
             // Click the "Copy URL" button in the right-aligned footer (left of "Done").
             let copy_pos = egui::Pos2::new(panel.max.x - 115.0, panel.max.y - 24.0);

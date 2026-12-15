@@ -149,7 +149,16 @@ impl Worker {
                     return;
                 }
                 if result.is_some_and(|v| v["ok"] == true) {
-                    *self.socket.lock().unwrap() = socket.try_clone().ok();
+                    // Publish the socket under the same lock used by Drop. A
+                    // worker stopped during registration must not retain a socket.
+                    {
+                        let mut active = self.socket.lock().unwrap();
+                        if self.stopped() {
+                            let _ = socket.shutdown(Shutdown::Both);
+                            return;
+                        }
+                        *active = socket.try_clone().ok();
+                    }
                     self.status("Registered · reverse socket open");
                     let start = std::time::Instant::now();
                     server::connection(socket, &tx, &shared, &self.stop, Some(&token));

@@ -252,6 +252,7 @@ impl Editor {
             return;
         };
         let Some(a) = self.mcp.activity.iter_mut().find(|a| a.id == id) else {
+            self.mcp_finish(job.reply, id, ToolResult::error("Approval record no longer exists."));
             return;
         };
         a.approval = None;

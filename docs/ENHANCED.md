@@ -51,3 +51,9 @@ Publishing requires main, passing Android and regression jobs, and repository se
 ## Device acceptance checks
 
 On a spare copy, check the original editing tools, open/save, undo, scripts and Team Create. Deny notifications and confirm background work stays off. Grant permission and minimize. Check a real tree read and a simple local edit over MCP, then confirm a screenshot is refused. Switch networks, verify reconnect, resume and inspect the actual selection and undo stack. Pause a write, modify its target manually, then verify stale work fails. Stop the service and confirm processing stops while hidden. Terminate the process on a disposable project and check the recovery prompt, older versions and the interrupted queue before allowing new work.
+
+## Editor V2 candidate
+
+- On supported landscape displays, the MCP window opens as a movable floating panel instead of covering the viewport. Portrait and very short displays retain the existing layout. The existing footer and permissions are preserved.
+- HTTP editor reply waits now check transport shutdown at bounded intervals. Stopping a transport releases waiting workers; it does not cancel an already dispatched mutation or guarantee its outcome. The permanent gateway closes a newly allocated socket if stopped during registration.
+- Regression coverage checks landscape panel width, completed replies, stopped transports and timeout reporting. Device acceptance: drag the MCP title bar, verify Copy URL and Done, confirm joystick/viewport gestures outside the panel, and stop MCP during a pending call on a disposable project. This change does not modify the endpoint, authentication, project formats, renderer, or physics.
