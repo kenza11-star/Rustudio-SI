@@ -271,6 +271,19 @@ pub fn token_ok(header: Option<&str>, token: &str) -> bool {
     given.len() == token.len() && given.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
+// Poll only before parsing, so idle timeouts never discard a partial request.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_tunnel_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> std::io::Result<bool> {
+    loop {
+        if stop.load(Ordering::Acquire) { return Ok(false); }
+        match reader.fill_buf() {
+            Ok(bytes) => return Ok(!bytes.is_empty()),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, stop: &AtomicBool, tunnel_token: Option<&str>) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
@@ -280,6 +293,11 @@ pub(super) fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex
     loop {
         if stop.load(Ordering::Acquire) {
             return;
+        }
+        if tunnel_token.is_some() {
+            let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(2)));
+            if !matches!(wait_for_tunnel_request(&mut reader, stop), Ok(true)) { return; }
+            let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(120)));
         }
         let req = match read_request(&mut reader) {
             Ok(Some(r)) => r,
@@ -517,6 +535,28 @@ mod tests {
         assert!(!token_ok(Some("Bearer abc124"), "abc123"));
         assert!(!token_ok(Some("Bearer abc"), "abc123"));
         assert!(!token_ok(None, "abc123"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn idle_reverse_socket_waits_for_real_request_and_stops() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            let stop = AtomicBool::new(false);
+            assert!(wait_for_tunnel_request(&mut reader, &stop).unwrap());
+            let mut buf = [0; 4];
+            reader.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"POST");
+            stop.store(true, Ordering::Release);
+            assert!(!wait_for_tunnel_request(&mut reader, &stop).unwrap());
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        peer.write_all(b"POST").unwrap();
+        worker.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

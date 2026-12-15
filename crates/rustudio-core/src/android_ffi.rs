@@ -545,16 +545,15 @@ pub fn open_url(url: &str) {
 }
 
 pub fn low_memory() -> bool {
-    if LOW_MEMORY.load(Ordering::Relaxed) {
-        return true;
-    }
+    // A callback requests a fresh reading; it must not latch low RAM forever.
+    let refresh = LOW_MEMORY.swap(false, Ordering::AcqRel);
     // Avoid issuing a synchronous ActivityManager.getMemoryInfo() Binder IPC
     // on every frame (24-60x/s in Play mode); poll JNI at most every 2s.
     static LAST_CHECK: std::sync::Mutex<Option<(crate::time::Instant, bool)>> =
         std::sync::Mutex::new(None);
     if let Ok(mut guard) = LAST_CHECK.lock() {
         if let Some((at, cached)) = *guard {
-            if at.elapsed() < std::time::Duration::from_secs(2) {
+            if !refresh && at.elapsed() < std::time::Duration::from_secs(2) {
                 return cached;
             }
         }
@@ -789,6 +788,15 @@ pub fn install_apk(apk_path: &std::path::Path) -> Result<(), String> {
 /// Android owns the service lifecycle. A request alone never grants background work.
 pub fn keep_alive_running() -> bool {
     call_bool("isKeepAliveRunning")
+}
+
+pub fn keep_alive_starting() -> bool {
+    call_bool("isKeepAliveStarting")
+}
+
+pub fn available_storage_mb() -> Option<u64> {
+    let mb = call_int("getAvailableStorageMb");
+    (mb > 0).then_some(mb as u64)
 }
 
 pub fn set_keep_alive(enabled: bool) {

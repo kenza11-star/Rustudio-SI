@@ -338,7 +338,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                     app.ed.app_suspended_at = Some(rustudio_core::time::Instant::now());
                     app.ed.autosave_on_suspend();
                     #[cfg(target_os = "android")]
-                    if !rustudio_core::android_ffi::keep_alive_running() {
+                    if !rustudio_core::android_ffi::keep_alive_running()
+                        && !rustudio_core::android_ffi::keep_alive_starting()
+                    {
                         app.ed.mcp.suspend_transports();
                     }
                 }
@@ -544,8 +546,13 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                 if let Ok(mut app) = app.try_borrow_mut() {
                     let now = Instant::now();
                     if !rustudio_core::android_ffi::keep_alive_running() {
-                        app.ed.mcp.suspend_transports();
-                        event_loop.set_control_flow(ControlFlow::Wait);
+                        if rustudio_core::android_ffi::keep_alive_starting() {
+                            // Await successful foreground promotion, without running jobs.
+                            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(250)));
+                        } else {
+                            app.ed.mcp.suspend_transports();
+                            event_loop.set_control_flow(ControlFlow::Wait);
+                        }
                         return;
                     }
                     if let Some(deadline) = app.tick_between_frames(now, true) {
@@ -557,6 +564,8 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now + min_floor)));
                         return;
                     }
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(500)));
+                    return;
                 }
             }
             event_loop.set_control_flow(ControlFlow::Wait);

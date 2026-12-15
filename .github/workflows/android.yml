@@ -1,6 +1,6 @@
 name: Android APK
 
-# MCP-only Android preview builds run without signing secrets.
+# MCP-only Android background, memory recovery and cursor reliability preview.
 # Stable signing remains explicit and mandatory for release publication.
 on:
   push:

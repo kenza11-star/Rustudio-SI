@@ -105,13 +105,21 @@ impl Editor {
             }
             ui.label(if running {
                 "Service active"
+            } else if android_ffi::keep_alive_starting() {
+                "Starting service…"
             } else {
                 "Off · notifications required"
             });
         });
-        ui.small("Only data operations run while minimized. Android can still end the session.");
+        ui.small("Only data operations run while minimized. Android can still end the session. Stop background work to save battery.");
+        if let Some((used, available)) = rustudio_core::platform::memory_stats_mb() {
+            ui.small(format!("App RAM: {used} MiB · Available system RAM: {available} MiB"));
+        }
+        if let Some(available) = android_ffi::available_storage_mb() {
+            ui.small(format!("Available storage: {available} MiB"));
+        }
         if running && android_ffi::low_memory() {
-            ui.label("Low memory: minimized edits will be rejected before execution.");
+            ui.label("System RAM pressure (not storage): minimized writes temporarily blocked. Reads remain available.");
         }
         ui.add_space(8.);
         ui.strong("Kyn-X permanent MCP");

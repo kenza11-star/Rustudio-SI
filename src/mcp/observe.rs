@@ -10,7 +10,6 @@ use rustudio_core::{
 };
 use serde_json::Value;
 
-#[derive(Default)]
 pub struct Observer {
     pub spectate: bool,
     pub follow: bool,
@@ -20,6 +19,13 @@ pub struct Observer {
     pub undo: Option<Undo>,
     markers: Vec<Marker>,
     pub instant_cursor: bool,
+}
+
+impl Default for Observer {
+    fn default() -> Self {
+        Self { spectate: cfg!(target_os = "android"), follow: false, replay: None,
+            cpu: None, percent: None, undo: None, markers: Vec::new(), instant_cursor: false }
+    }
 }
 
 #[cfg(test)]
@@ -272,8 +278,7 @@ impl Editor {
                 after,
             });
         }
-        if self.app_suspended
-            || !self.mcp.observer.spectate
+        if !self.mcp.observer.spectate
             || self.mcp.runtime.taken
             || self.drag.is_some()
             || self.game.play.is_some()
@@ -293,11 +298,11 @@ impl Editor {
             .filter(|p| p.is_finite() && Some(*p) != target)
             .or_else(|| self.mcp.observer.markers.iter().rev()
                 .find(|m| m.doc == id && m.who == job.client
-                    && m.at.elapsed() < Duration::from_secs(3))
+                    && m.at.elapsed() < Duration::from_secs(8))
                 .and_then(|m| m.target))
             .filter(|p| Some(*p) != target);
         self.mcp.observer.markers.retain(|m| {
-            m.doc == id && m.who != job.client && m.at.elapsed() < Duration::from_secs(3)
+            m.doc == id && m.who != job.client && m.at.elapsed() < Duration::from_secs(8)
         });
         if self.mcp.observer.markers.len() >= 8 {
             self.mcp.observer.markers.remove(0);
@@ -319,7 +324,7 @@ impl Editor {
             || self.mobile_ui.joystick_touch.is_some()
             || self.mobile_ui.altitude_touch.is_some()
             || self.mobile_ui.look_touch.is_some();
-        if self.mcp.observer.follow && !navigating {
+        if self.mcp.observer.follow && !navigating && !self.app_suspended {
             if job.tool != "set_selection" { self.select(vec![r]); }
             if let Some(line) = script_line {
                 self.open_script.push(r);
@@ -351,11 +356,11 @@ impl Editor {
             return;
         }
         for m in &self.mcp.observer.markers {
-            if m.r == r && m.doc == self.game.doc.id && m.at.elapsed() < Duration::from_secs(3) {
+            if m.r == r && m.doc == self.game.doc.id && m.at.elapsed() < Duration::from_secs(8) {
                 if let Some(line) = m.script_line {
                     ui.colored_label(color(&m.who), format!("{} edited from line {line}", m.who));
                     ui.ctx().request_repaint_after(
-                        Duration::from_secs(3).saturating_sub(m.at.elapsed()),
+                        Duration::from_secs(8).saturating_sub(m.at.elapsed()),
                     );
                 }
             }
@@ -366,8 +371,25 @@ impl Editor {
             return;
         }
         let p = painter.with_clip_rect(rect);
+        // Report real operations without inventing a spatial cursor for tools
+        // that have no object target (uploads, scripts, reads, batch operations).
+        if let Some(a) = self.mcp.activity.iter().find(|a| {
+            a.ok.is_none() || a.started.elapsed() < Duration::from_secs(8)
+        }) {
+            let state = match a.ok {
+                Some(true) => "Completed",
+                Some(false) => "Failed",
+                None if a.executed => "Running",
+                None if a.approval.is_some() => "Awaiting approval",
+                None => "Queued",
+            };
+            let label = format!("{} · {} · {}", a.client, a.tool, state);
+            let origin = rect.left_top() + egui::vec2(12., 12.);
+            p.text(origin, egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.), color(&a.client));
+            p.ctx().request_repaint_after(Duration::from_millis(250));
+        }
         for m in &self.mcp.observer.markers {
-            if m.doc != self.game.doc.id || m.at.elapsed() >= Duration::from_secs(3) {
+            if m.doc != self.game.doc.id || m.at.elapsed() >= Duration::from_secs(8) {
                 continue;
             }
             let Some(part) = self.game.scene.get(m.r) else {
@@ -408,7 +430,7 @@ impl Editor {
                 c,
             );
             p.ctx()
-                .request_repaint_after(Duration::from_secs(3).saturating_sub(m.at.elapsed()));
+                .request_repaint_after(Duration::from_secs(8).saturating_sub(m.at.elapsed()));
         }
     }
 }

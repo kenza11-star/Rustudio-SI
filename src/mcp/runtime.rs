@@ -247,7 +247,7 @@ impl Editor {
             } else if self.app_suspended && !policy::headless(&q.job.tool) {
                 Err("This operation requires a visible editor.".into())
             } else if !policy::background_write_allowed(self.app_suspended, write, low_memory) {
-                Err("Android reports low memory. Background write did not run. Reopen the editor or free memory and inspect state before retrying.".into())
+                Err("Android currently reports low system RAM (not disk storage). Background write did not run. Reads remain available; retry after RAM recovers.".into())
             } else if write
                 && (self.drag.is_some() || self.pinch_scale.is_some() || self.place_loading())
             {

@@ -73,7 +73,6 @@ public class RustudioActivity extends NativeActivity {
     private static final int REQ_SAVE_DIALOG = 41003;
     private static final String ACTION_INSTALL_STATUS = "io.github.rippelz.rustudio.ACTION_INSTALL_STATUS";
 
-    private final AtomicBoolean lowMemoryFlag = new AtomicBoolean(false);
     private final AtomicBoolean inputBlurred = new AtomicBoolean(false);
     private final AtomicReference<String> pendingOpenPath = new AtomicReference<>(null);
     private final ConcurrentLinkedQueue<String> imeQueue = new ConcurrentLinkedQueue<String>() {
@@ -776,6 +775,7 @@ public class RustudioActivity extends NativeActivity {
         }
         try {
             Intent svc = new Intent(this, KeepAliveService.class);
+            KeepAliveService.markStarting();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(svc);
             } else {
@@ -784,11 +784,13 @@ public class RustudioActivity extends NativeActivity {
         } catch (Throwable t) {
             // Android 12+ may refuse FGS start if the Activity was already backgrounded
             // mid-transition; never crash the editor over keep-alive setup.
+            KeepAliveService.clearStarting();
             Log.w(TAG, "startKeepAliveService skipped", t);
         }
     }
 
     private void stopKeepAliveService() {
+        KeepAliveService.clearStarting();
         try {
             stopService(new Intent(this, KeepAliveService.class));
         } catch (Throwable ignored) {
@@ -797,6 +799,10 @@ public class RustudioActivity extends NativeActivity {
 
     public boolean isKeepAliveRunning() {
         return KeepAliveService.isRunning() && KeepAliveService.notificationsAllowed(this);
+    }
+
+    public boolean isKeepAliveStarting() {
+        return KeepAliveService.isStarting() && KeepAliveService.notificationsAllowed(this);
     }
 
     @Override
@@ -845,7 +851,6 @@ public class RustudioActivity extends NativeActivity {
         // Ignore TRIM_MEMORY_UI_HIDDEN (20) and TRIM_MEMORY_BACKGROUND (40), which
         // fire on every normal app switch even when plenty of RAM is free.
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
-            lowMemoryFlag.set(true);
             safeNativeLowMemory();
         } else if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_MODERATE) {
             ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
@@ -856,7 +861,6 @@ public class RustudioActivity extends NativeActivity {
                     ? 384L * 1024L * 1024L
                     : 512L * 1024L * 1024L;
                 if (mi.lowMemory || mi.availMem < threshold) {
-                    lowMemoryFlag.set(true);
                     safeNativeLowMemory();
                 }
             }
@@ -866,7 +870,6 @@ public class RustudioActivity extends NativeActivity {
     @Override
     public void onLowMemory() {
         super.onLowMemory();
-        lowMemoryFlag.set(true);
         safeNativeLowMemory();
     }
 
@@ -1889,9 +1892,7 @@ public class RustudioActivity extends NativeActivity {
     }
 
     public boolean isLowMemory() {
-        if (lowMemoryFlag.getAndSet(false)) {
-            return true;
-        }
+        // Current system RAM, not an old trim callback or disk capacity.
         ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         if (am != null) {
             ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
@@ -1899,6 +1900,16 @@ public class RustudioActivity extends NativeActivity {
             return mi.lowMemory;
         }
         return false;
+    }
+
+    public int getAvailableStorageMb() {
+        try {
+            long mb = new android.os.StatFs(getFilesDir().getAbsolutePath()).getAvailableBytes()
+                / (1024L * 1024L);
+            return (int) Math.min(Integer.MAX_VALUE, mb);
+        } catch (RuntimeException e) {
+            return -1;
+        }
     }
 
     public int getAvailableMemoryMb() {

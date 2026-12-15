@@ -9,6 +9,8 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 /**
@@ -28,6 +30,40 @@ public class KeepAliveService extends Service {
     public static final String ACTION_STOP = "io.github.rippelz.rustudio.ACTION_STOP_KEEPALIVE";
 
     private static volatile boolean running = false;
+    private static volatile long startingUntil = 0L;
+    private PowerManager.WakeLock cpuLock;
+
+    static void markStarting() {
+        startingUntil = SystemClock.elapsedRealtime() + 10000L;
+    }
+
+    static void clearStarting() {
+        startingUntil = 0L;
+    }
+
+    static boolean isStarting() {
+        return !running && SystemClock.elapsedRealtime() < startingUntil;
+    }
+
+    private void acquireCpuLock() {
+        if (cpuLock != null && cpuLock.isHeld()) return;
+        try {
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm == null) return;
+            cpuLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RuStudio:ActiveEditor");
+            cpuLock.setReferenceCounted(false);
+            cpuLock.acquire();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not hold CPU during active background work", e);
+        }
+    }
+
+    private void releaseCpuLock() {
+        if (cpuLock != null) {
+            if (cpuLock.isHeld()) cpuLock.release();
+            cpuLock = null;
+        }
+    }
 
     public static boolean isRunning() {
         return running;
@@ -63,10 +99,14 @@ public class KeepAliveService extends Service {
             } else {
                 startForeground(NOTIF_ID, notif);
             }
+            acquireCpuLock();
             running = true;
+            clearStarting();
         } catch (Throwable t) {
             Log.w(TAG, "startForeground failed; continuing without FGS keep-alive", t);
             running = false;
+            clearStarting();
+            releaseCpuLock();
             stopSelf();
         }
         return START_NOT_STICKY;
@@ -81,6 +121,8 @@ public class KeepAliveService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        clearStarting();
+        releaseCpuLock();
         super.onDestroy();
     }
 
@@ -91,6 +133,8 @@ public class KeepAliveService extends Service {
 
     private void stopAndCleanup() {
         running = false;
+        clearStarting();
+        releaseCpuLock();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -151,7 +195,7 @@ public class KeepAliveService extends Service {
             b.setSmallIcon(icon);
         }
         b.setContentTitle("RuStudio Enhanced is active")
-            .setContentText("Editor and enabled MCP tools can run in the background.")
+            .setContentText("Background editor active. Stop when done to save battery.")
             .setContentIntent(resumePi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
