@@ -882,7 +882,7 @@ impl<T: 'static> EventLoop<T> {
         self.pending_redraw |= self.redraw_flag.get_and_reset();
 
         timeout =
-            if self.running && (self.pending_redraw || self.user_events_receiver.has_incoming()) {
+            if self.user_events_receiver.has_incoming() || (self.running && self.pending_redraw) {
                 // If we already have work to do then we don't want to block on the next poll
                 Some(Duration::ZERO)
             } else {
@@ -924,9 +924,8 @@ impl<T: 'static> EventLoop<T> {
                 android_activity::PollEvent::Wake => {
                     drain_pending = true;
                     pending_redraw |= self.redraw_flag.get_and_reset();
-                    if self.running
-                        && (pending_redraw || self.user_events_receiver.has_incoming())
-                    {
+                    // User events include CPU-only MCP work, even while paused.
+                    if self.user_events_receiver.has_incoming() || (self.running && pending_redraw) {
                         need_iter = true;
                     }
                 },
@@ -970,9 +969,7 @@ impl<T: 'static> EventLoop<T> {
                     },
                     android_activity::PollEvent::Wake => {
                         pending_redraw |= self.redraw_flag.get_and_reset();
-                        if self.running
-                            && (pending_redraw || self.user_events_receiver.has_incoming())
-                        {
+                        if self.user_events_receiver.has_incoming() || (self.running && pending_redraw) {
                             need_iter = true;
                         }
                     },
@@ -1006,8 +1003,8 @@ impl<T: 'static> EventLoop<T> {
         let should_finish = started
             || (!self.exiting()
                 && (need_iter
-                    || (self.running
-                        && (pending_redraw || self.user_events_receiver.has_incoming()))));
+                    || self.user_events_receiver.has_incoming()
+                    || (self.running && pending_redraw)));
         if should_finish {
             if !started {
                 self.update_cause(start);

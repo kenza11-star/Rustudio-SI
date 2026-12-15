@@ -568,6 +568,14 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                     return;
                 }
             }
+            // A temporary failed borrow must not strand the headless loop.
+            #[cfg(target_os = "android")]
+            if rustudio_core::android_ffi::keep_alive_running()
+                || rustudio_core::android_ffi::keep_alive_starting()
+            {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250)));
+                return;
+            }
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }

@@ -1,6 +1,6 @@
 name: Android APK
 
-# MCP-only Android background reliability and real gateway reachability diagnostics.
+# MCP-only Android: dispatch background wake events and retain reverse tunnel allocation.
 # Stable signing remains explicit and mandatory for release publication.
 on:
   push:

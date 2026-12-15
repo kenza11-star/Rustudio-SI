@@ -3,7 +3,7 @@
 //! Only this connection accepts its random, per-allocation access token.
 use super::{policy, server, settings, Mcp};
 use serde_json::{json, Value};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::Sender,
@@ -15,7 +15,7 @@ pub const ORIGIN: &str = policy::OWNED_GATEWAY_ORIGIN;
 
 struct Worker {
     stop: AtomicBool,
-    socket: Mutex<Option<TcpStream>>,
+    sockets: Mutex<Vec<Option<TcpStream>>>,
     status: Mutex<String>,
     health: Mutex<(u64, Option<u128>)>,
     // Each allocation has a separate probe status. A late result from an
@@ -46,7 +46,7 @@ impl Gateway {
 impl Drop for Gateway {
     fn drop(&mut self) {
         self.worker.stop.store(true, Ordering::Release);
-        if let Some(socket) = self.worker.socket.lock().unwrap().take() {
+        for socket in self.worker.sockets.lock().unwrap().drain(..).flatten() {
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
@@ -80,7 +80,7 @@ impl Mcp {
         self.gateway = None;
         let worker = Arc::new(Worker {
             stop: AtomicBool::new(false),
-            socket: Mutex::new(None),
+            sockets: Mutex::new(Vec::new()),
             status: Mutex::new("Connecting".into()),
             health: Mutex::new((0, None)),
             probe: Mutex::new(None),
@@ -121,7 +121,13 @@ fn read(mut response: ureq::http::Response<ureq::Body>) -> Option<Value> {
         .ok()?;
     serde_json::from_slice(&data).ok()
 }
-fn allocate(agent: &ureq::Agent, provider: &str) -> Option<(String, TcpStream)> {
+// Respect the provider's advertised connection limit. A small pool prevents
+// a long-running tool from blocking every other request and health ping.
+fn connection_limit(value: Option<u64>) -> usize {
+    value.unwrap_or(1).clamp(1, 4) as usize
+}
+
+fn allocate(agent: &ureq::Agent, provider: &str) -> Option<(String, SocketAddr, TcpStream, usize)> {
     let response = read(agent.get(format!("https://{provider}/?new")).call().ok()?)?;
     let url = response["url"].as_str()?.trim_end_matches('/');
     if !policy::valid_endpoint(url) {
@@ -133,7 +139,7 @@ fn allocate(agent: &ureq::Agent, provider: &str) -> Option<(String, TcpStream)> 
     }
     for addr in (provider, port).to_socket_addrs().ok()?.take(3) {
         if let Ok(socket) = TcpStream::connect_timeout(&addr, Duration::from_secs(6)) {
-            return Some((format!("{url}/mcp"), socket));
+            return Some((format!("{url}/mcp"), addr, socket, connection_limit(response["max_conn_count"].as_u64())));
         }
     }
     None
@@ -165,7 +171,7 @@ impl Worker {
             if self.stopped() {
                 return;
             }
-            let reason = if let Some((url, socket)) = allocation {
+            let reason = if let Some((url, addr, socket, limit)) = allocation {
                 let token = settings::new_token();
                 self.status("Registering tunnel");
                 let registration_started = std::time::Instant::now();
@@ -184,14 +190,16 @@ impl Worker {
                 if result.is_some_and(|v| v["ok"] == true) {
                     self.health.lock().unwrap().1 = Some(registration_started.elapsed().as_millis());
                     {
-                        let mut active = self.socket.lock().unwrap();
+                        let mut active = self.sockets.lock().unwrap();
                         if self.stopped() {
                             let _ = socket.shutdown(Shutdown::Both);
                             return;
                         }
-                        *active = socket.try_clone().ok();
+                        active.clear();
+                        active.resize_with(limit, || None);
+                        active[0] = socket.try_clone().ok();
                     }
-                    self.status("Registered · reverse socket open");
+                    self.status(format!("Registered · {limit} socket slot(s)"));
                     let probe = Arc::new(Mutex::new("MCP reachability not yet verified".to_owned()));
                     let probe_stop = Arc::new(AtomicBool::new(false));
                     *self.probe.lock().unwrap() = Some(probe.clone());
@@ -207,10 +215,24 @@ impl Worker {
                         *self.probe.lock().unwrap() = Some(Arc::new(Mutex::new("Health worker unavailable".into())));
                     }
                     let start = std::time::Instant::now();
-                    server::connection(socket, &tx, &shared, &self.stop, Some(&token));
+                    // Replenish sockets on the SAME allocation. Only re-register
+                    // after every slot loses the provider. No write is replayed.
+                    std::thread::scope(|scope| {
+                        for slot in 1..limit {
+                            let stop = &self.stop;
+                            let tx = &tx;
+                            let shared = &shared;
+                            let token = &token;
+                            let sockets = &self.sockets;
+                            scope.spawn(move || {
+                                run_slot(addr, None, slot, sockets, tx, shared, stop, token);
+                            });
+                        }
+                        run_slot(addr, Some(socket), 0, &self.sockets, &tx, &shared, &self.stop, &token);
+                    });
                     probe_stop.store(true, Ordering::Release);
                     self.probe.lock().unwrap().take();
-                    self.socket.lock().unwrap().take();
+                    self.sockets.lock().unwrap().clear();
                     if start.elapsed() >= Duration::from_secs(30) {
                         retry = 1;
                     }
@@ -232,6 +254,50 @@ impl Worker {
         }
         // Do not DELETE a mapping here. The service has no compare-and-delete
         // and another editor may have registered the same code in the meantime.
+    }
+}
+
+
+// One slot owns its current connection. Retry the allocated port instead of
+// invalidating the registered URL on every HTTP close. Bound consecutive
+// connection failures so an expired allocation is eventually replaced.
+fn run_slot(
+    addr: SocketAddr,
+    mut initial: Option<TcpStream>,
+    slot: usize,
+    sockets: &Mutex<Vec<Option<TcpStream>>>,
+    tx: &Sender<server::Job>,
+    shared: &Arc<Mutex<server::Shared>>,
+    stop: &AtomicBool,
+    token: &str,
+) {
+    let mut failures = 0;
+    while !stop.load(Ordering::Acquire) {
+        let socket = initial.take().or_else(|| TcpStream::connect_timeout(&addr, Duration::from_secs(4)).ok());
+        if let Some(socket) = socket {
+            let _ = socket.set_nodelay(true);
+            {
+                let mut active = sockets.lock().unwrap();
+                if stop.load(Ordering::Acquire) || slot >= active.len() { return; }
+                active[slot] = socket.try_clone().ok();
+            }
+            let opened = std::time::Instant::now();
+            server::connection(socket, tx, shared, stop, Some(token));
+            if let Some(entry) = sockets.lock().unwrap().get_mut(slot) {
+                *entry = None;
+            }
+            // Fast closes count toward a bounded retry, but a useful socket
+            // can be renewed repeatedly without changing the permanent URL.
+            if opened.elapsed() >= Duration::from_secs(2) { failures = 0; }
+            else { failures += 1; }
+        } else {
+            failures += 1;
+        }
+        if failures >= 5 { return; }
+        for _ in 0..4 {
+            if stop.load(Ordering::Acquire) { return; }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
 }
 
@@ -279,6 +345,14 @@ fn probe_loop(endpoint: String, token: String, status: Arc<Mutex<String>>, stop:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_connection_count_is_bounded() {
+        assert_eq!(connection_limit(None), 1);
+        assert_eq!(connection_limit(Some(0)), 1);
+        assert_eq!(connection_limit(Some(2)), 2);
+        assert_eq!(connection_limit(Some(100)), 4);
+    }
+
     #[test]
     fn health_probe_requires_matching_rpc_success() {
         assert!(ping_ok(&json!({"jsonrpc":"2.0","id":"probe","result":{}}), "probe"));
