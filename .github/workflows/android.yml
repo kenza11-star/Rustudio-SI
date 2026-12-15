@@ -1,7 +1,9 @@
 name: Android APK
 
-# Manual trigger only so private repo runs never burn Actions minutes on normal pushes.
+# Isolated, explicitly requested stable-signing build.
 on:
+  push:
+    branches: [build/android-stable-mcp-b15a2e7]
   workflow_dispatch:
     inputs:
       publish:
@@ -75,11 +77,11 @@ jobs:
 
       - name: Build Android APK
         env:
-          SIGNED: ${{ inputs.stable_signing || inputs.publish }}
-          SIGNING_KEY: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_PASS || '' }}
-          ANDROID_KEY_PASS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_PASS || '' }}
-          ANDROID_KEY_ALIAS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_ALIAS || '' }}
+          SIGNED: ${{ github.event_name == 'push' || inputs.stable_signing || inputs.publish }}
+          SIGNING_KEY: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_PASS || '' }}
+          ANDROID_KEY_PASS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_PASS || '' }}
+          ANDROID_KEY_ALIAS: ${{ (github.event_name == 'push' || inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_ALIAS || '' }}
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018"
@@ -98,7 +100,7 @@ jobs:
             echo "::warning::Preview APK uses an ephemeral debug key and may not update an installed APK."
           fi
           chmod +x tools/android/build-apk.sh
-          case "${{ inputs.abi }}" in
+          case "${{ inputs.abi || 'arm64-v8a' }}" in
             armeabi-v7a) tools/android/build-apk.sh --arm32 ;;
             x86_64)      tools/android/build-apk.sh --x86_64 ;;
             universal)   tools/android/build-apk.sh --universal ;;
@@ -106,11 +108,11 @@ jobs:
           esac
 
       - name: Verify APK contents and signature
-        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi }}.apk)" "${{ inputs.abi }}"
+        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk)" "${{ inputs.abi || 'arm64-v8a' }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: rustudio-android-${{ inputs.abi }}
-          path: target/android/rustudio-*-${{ inputs.abi }}.apk
+          name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}
+          path: target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -126,12 +128,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: rustudio-android-${{ inputs.abi }}
+          name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}
           path: release/
       - name: Publish corresponding GPL source and APK
         env:
           GH_TOKEN: ${{ github.token }}
-          ABI: ${{ inputs.abi }}
+          ABI: ${{ inputs.abi || 'arm64-v8a' }}
         run: |
           set -euo pipefail
           tag="enhanced-$GITHUB_RUN_NUMBER"
