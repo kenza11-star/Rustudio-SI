@@ -1,6 +1,6 @@
 name: Android APK
 
-# MCP-only Android background, memory recovery and cursor reliability preview.
+# MCP-only Android background reliability and real gateway reachability diagnostics.
 # Stable signing remains explicit and mandatory for release publication.
 on:
   push:

@@ -18,6 +18,9 @@ struct Worker {
     socket: Mutex<Option<TcpStream>>,
     status: Mutex<String>,
     health: Mutex<(u64, Option<u128>)>,
+    // Each allocation has a separate probe status. A late result from an
+    // old socket cannot overwrite the new allocation's status.
+    probe: Mutex<Option<Arc<Mutex<String>>>>,
 }
 pub struct Gateway {
     worker: Arc<Worker>,
@@ -29,9 +32,14 @@ impl Gateway {
     pub fn status(&self) -> String {
         let status = self.worker.status.lock().unwrap().clone();
         let (attempts, latency) = *self.worker.health.lock().unwrap();
-        match latency {
+        let base = match latency {
             Some(ms) => format!("{status} · registration {ms} ms · {attempts} attempt(s)"),
             None => format!("{status} · {attempts} attempt(s)"),
+        };
+        if let Some(probe) = self.worker.probe.lock().unwrap().as_ref() {
+            format!("{base} · {}", probe.lock().unwrap())
+        } else {
+            base
         }
     }
 }
@@ -75,16 +83,18 @@ impl Mcp {
             socket: Mutex::new(None),
             status: Mutex::new("Connecting".into()),
             health: Mutex::new((0, None)),
+            probe: Mutex::new(None),
         });
         let w = worker.clone();
         let code = code.clone();
         let register = format!("{origin}/api/register");
+        let endpoint = format!("{origin}/api/mcp/{code}");
         let tx = server.tunnel_tx.clone();
         let shared = server.shared.clone();
         if std::thread::Builder::new()
             .name("mcp-permanent".into())
             .spawn(move || {
-                w.run(register, code, tx, shared);
+                w.run(register, endpoint, code, tx, shared);
             })
             .is_err()
         {
@@ -135,10 +145,11 @@ impl Worker {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
-    fn run(&self, register: String, code: String, tx: Sender<server::Job>, shared: Arc<Mutex<server::Shared>>) {
+    fn run(&self, register: String, endpoint: String, code: String, tx: Sender<server::Job>, shared: Arc<Mutex<server::Shared>>) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(12)))
             .max_redirects(0)
+            .http_status_as_error(false)
             .build()
             .into();
         let mut retry = 1;
@@ -160,9 +171,13 @@ impl Worker {
                 let registration_started = std::time::Instant::now();
                 let result = agent
                     .post(register.as_str())
-                    .send_json(json!({"key":code,"tunnelUrl":url,"token":token}))
-                    .ok()
-                    .and_then(read);
+                    .send_json(json!({"key":code,"tunnelUrl":url,"token":token}));
+                let registration_error = match &result {
+                    Ok(r) if !r.status().is_success() => format!("Registration HTTP {}", r.status().as_u16()),
+                    Ok(_) => "Registration response invalid".to_owned(),
+                    Err(_) => "Registration network error".to_owned(),
+                };
+                let result = result.ok().and_then(read);
                 if self.stopped() {
                     return;
                 }
@@ -177,18 +192,34 @@ impl Worker {
                         *active = socket.try_clone().ok();
                     }
                     self.status("Registered · reverse socket open");
+                    let probe = Arc::new(Mutex::new("MCP reachability not yet verified".to_owned()));
+                    let probe_stop = Arc::new(AtomicBool::new(false));
+                    *self.probe.lock().unwrap() = Some(probe.clone());
+                    let spawn = {
+                        let stop = probe_stop.clone();
+                        let endpoint = endpoint.clone();
+                        let token = token.clone();
+                        std::thread::Builder::new().name("mcp-health".into()).spawn(move || {
+                            probe_loop(endpoint, token, probe, stop);
+                        })
+                    };
+                    if spawn.is_err() {
+                        *self.probe.lock().unwrap() = Some(Arc::new(Mutex::new("Health worker unavailable".into())));
+                    }
                     let start = std::time::Instant::now();
                     server::connection(socket, &tx, &shared, &self.stop, Some(&token));
+                    probe_stop.store(true, Ordering::Release);
+                    self.probe.lock().unwrap().take();
                     self.socket.lock().unwrap().take();
                     if start.elapsed() >= Duration::from_secs(30) {
                         retry = 1;
                     }
-                    "Tunnel disconnected"
+                    "Tunnel disconnected".to_owned()
                 } else {
-                    "Registration failed · check the private code"
+                    registration_error
                 }
             } else {
-                "Tunnel unavailable"
+                "Tunnel unavailable".to_owned()
             };
             self.status(format!("{reason} · retry in {retry}s"));
             for _ in 0..retry * 4 {
@@ -201,5 +232,58 @@ impl Worker {
         }
         // Do not DELETE a mapping here. The service has no compare-and-delete
         // and another editor may have registered the same code in the meantime.
+    }
+}
+
+// A protocol ping is non-mutating. Never retry editor writes, restart the
+// editor, or treat one failed probe as permission to close an active call.
+fn ping_ok(value: &Value, id: &str) -> bool {
+    value["jsonrpc"] == "2.0"
+        && value["id"].as_str() == Some(id)
+        && value["result"].is_object()
+        && value.get("error").is_none()
+}
+
+fn probe_loop(endpoint: String, token: String, status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(12)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build().into();
+    while !stop.load(Ordering::Acquire) {
+        let id = settings::new_token();
+        let started = std::time::Instant::now();
+        let response = agent.post(endpoint.as_str())
+            .header("Authorization", format!("Bearer {token}").as_str())
+            .header("Accept", "application/json, text/event-stream")
+            .send_json(json!({"jsonrpc":"2.0","id":id,"method":"ping"}));
+        let result = match response {
+            Ok(r) if !r.status().is_success() => format!("MCP unverified: HTTP {}", r.status().as_u16()),
+            Ok(r) => {
+                if read(r).is_some_and(|v| ping_ok(&v, &id)) {
+                    format!("MCP ping OK {} ms", started.elapsed().as_millis())
+                } else {
+                    "MCP unverified: invalid ping response".to_owned()
+                }
+            }
+            Err(_) => "MCP unverified: timeout or network error".to_owned(),
+        };
+        *status.lock().unwrap() = result;
+        for _ in 0..240 {
+            if stop.load(Ordering::Acquire) { return; }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn health_probe_requires_matching_rpc_success() {
+        assert!(ping_ok(&json!({"jsonrpc":"2.0","id":"probe","result":{}}), "probe"));
+        assert!(!ping_ok(&json!({"jsonrpc":"2.0","id":"other","result":{}}), "probe"));
+        assert!(!ping_ok(&json!({"jsonrpc":"2.0","id":"probe","error":{"code":-32603}}), "probe"));
+        assert!(!ping_ok(&json!({"ok":true}), "probe"));
     }
 }
