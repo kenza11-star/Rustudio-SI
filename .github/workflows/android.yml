@@ -1,7 +1,9 @@
 name: Android APK
 
-# Manual trigger only so private repo runs never burn Actions minutes on normal pushes.
+# Manual builds, plus an isolated ARM64 preview branch for this requested build.
 on:
+  push:
+    branches: [build/android-ai-cursor-7f22a1a]
   workflow_dispatch:
     inputs:
       publish:
@@ -91,7 +93,7 @@ jobs:
             exit 1
           fi
           chmod +x tools/android/build-apk.sh
-          case "${{ inputs.abi }}" in
+          case "${{ inputs.abi || 'arm64-v8a' }}" in
             armeabi-v7a) tools/android/build-apk.sh --arm32 ;;
             x86_64)      tools/android/build-apk.sh --x86_64 ;;
             universal)   tools/android/build-apk.sh --universal ;;
@@ -99,11 +101,11 @@ jobs:
           esac
 
       - name: Verify APK contents and signature
-        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi }}.apk)" "${{ inputs.abi }}"
+        run: tools/android/verify-apk.sh "$(ls target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk)" "${{ inputs.abi || 'arm64-v8a' }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: rustudio-android-${{ inputs.abi }}
-          path: target/android/rustudio-*-${{ inputs.abi }}.apk
+          name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}
+          path: target/android/rustudio-*-${{ inputs.abi || 'arm64-v8a' }}.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -119,12 +121,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: rustudio-android-${{ inputs.abi }}
+          name: rustudio-android-${{ inputs.abi || 'arm64-v8a' }}
           path: release/
       - name: Publish corresponding GPL source and APK
         env:
           GH_TOKEN: ${{ github.token }}
-          ABI: ${{ inputs.abi }}
+          ABI: ${{ inputs.abi || 'arm64-v8a' }}
         run: |
           set -euo pipefail
           tag="enhanced-$GITHUB_RUN_NUMBER"
