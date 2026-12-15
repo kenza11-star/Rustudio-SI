@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 44755;
+pub const DEFAULT_GATEWAY_ORIGIN: &str = "https://rustudio-seven.vercel.app";
 /// Ports tried after the configured one when it is taken (another rustudio
 /// window listens there).
 pub const PORT_TRIES: u16 = 20;
@@ -132,6 +133,7 @@ impl Groups {
 #[serde(default)]
 pub struct McpSettings {
     pub gateway_code: String,
+    pub gateway_origin: String,
     pub gateway_enabled: bool,
     pub enabled: bool,
     pub port: u16,
@@ -148,6 +150,7 @@ impl Default for McpSettings {
     fn default() -> Self {
         McpSettings {
             gateway_code: String::new(),
+            gateway_origin: DEFAULT_GATEWAY_ORIGIN.into(),
             gateway_enabled: false,
             enabled: false,
             port: DEFAULT_PORT,
@@ -303,6 +306,7 @@ mod tests {
         let file = dir.join("mcp.json");
         let mut s = McpSettings::load(None);
         s.enabled = true;
+        s.gateway_origin = "https://mcp.example.com".into();
         s.port = 45000;
         s.groups.live = true;
         s.confirm = Confirm::Writes;
@@ -318,6 +322,7 @@ mod tests {
         std::fs::write(&file, r#"{"enabled": true, "future": 1}"#).unwrap();
         let partial = McpSettings::load(Some(&file));
         assert!(partial.enabled && partial.port == DEFAULT_PORT && partial.token.len() == 32);
+        assert_eq!(partial.gateway_origin, DEFAULT_GATEWAY_ORIGIN);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

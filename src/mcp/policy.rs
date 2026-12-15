@@ -42,6 +42,20 @@ mod tests {
         assert!(recoverable("get_tree", Some("a"), Some("a")));
     }
     #[test]
+    fn gateway_origin_must_be_a_bare_https_dns_origin() {
+        for origin in ["https://rustudio-seven.vercel.app", "https://mcp.example.com", "https://mcp.example.com/"] {
+            assert!(valid_gateway_origin(origin), "{origin}");
+        }
+        for origin in ["", "http://example.com", "https://example.com/api/mcp",
+            "https://user@example.com", "https://example.com?x=1",
+            "https://example.com#fragment", "https://example.com:443",
+            "https://127.0.0.1", "https://localhost", "https://-bad.example.com",
+            "https://example.com//", "https://example.com\\evil", "https://example.com\n"] {
+            assert!(!valid_gateway_origin(origin), "{origin}");
+        }
+    }
+
+    #[test]
     fn strict_gateway_inputs() {
         assert!(valid_code(&"Z_2-".repeat(8)));
         assert!(!valid_code("abc"));
@@ -109,4 +123,19 @@ pub fn valid_endpoint(s: &str) -> bool {
         && label
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A custom gateway receives the private registration code and a per-tunnel
+/// token. Accept only a bare HTTPS DNS origin, never URL credentials or paths.
+pub fn valid_gateway_origin(s: &str) -> bool {
+    let Some(host) = s.strip_prefix("https://") else { return false; };
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if host.len() > 253 || !host.contains('.') { return false; }
+    let Some(tld) = host.rsplit('.').next() else { return false; };
+    if !tld.bytes().any(|b| b.is_ascii_alphabetic()) { return false; }
+    host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }

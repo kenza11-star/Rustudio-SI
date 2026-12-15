@@ -8,6 +8,10 @@ on:
         description: Publish a signed release from main (requires Android signing secrets)
         type: boolean
         default: false
+      stable_signing:
+        description: Sign with the existing permanent Android key for in-place upgrades (required for regular builds)
+        type: boolean
+        default: true
       abi:
         description: Target ABI (arm64-v8a for 64-bit devices, armeabi-v7a for 32-bit ARM devices, x86_64 for emulator, universal for arm64+x86_64)
         required: false
@@ -71,14 +75,18 @@ jobs:
 
       - name: Build Android APK
         env:
-          SIGNED: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
-          SIGNING_KEY: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_PASS || '' }}
-          ANDROID_KEY_PASS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEY_PASS || '' }}
-          ANDROID_KEY_ALIAS: ${{ inputs.publish && github.ref == 'refs/heads/main' && secrets.ANDROID_KEY_ALIAS || '' }}
+          SIGNED: ${{ inputs.stable_signing || inputs.publish }}
+          SIGNING_KEY: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEYSTORE_PASS || '' }}
+          ANDROID_KEY_PASS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_PASS || '' }}
+          ANDROID_KEY_ALIAS: ${{ (inputs.stable_signing || inputs.publish) && secrets.ANDROID_KEY_ALIAS || '' }}
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018"
+          if [[ "${{ inputs.publish }}" == true && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Publish only from main" >&2
+            exit 1
+          fi
           if [[ "$SIGNED" == true ]]; then
             umask 077
             export ANDROID_KEYSTORE="$RUNNER_TEMP/enhanced.jks"
@@ -86,9 +94,8 @@ jobs:
             printf '%s' "${SIGNING_KEY:?Missing signing key}" | base64 --decode > "$ANDROID_KEYSTORE"
             unset SIGNING_KEY
             export ANDROID_VERSION_CODE=$((1200000 + GITHUB_RUN_NUMBER))
-          elif [[ "${{ inputs.publish }}" == true ]]; then
-            echo "Publish only from main" >&2
-            exit 1
+          else
+            echo "::warning::Preview APK uses an ephemeral debug key and may not update an installed APK."
           fi
           chmod +x tools/android/build-apk.sh
           case "${{ inputs.abi }}" in

@@ -42,19 +42,27 @@ impl Editor {
         ui.small("Only data operations run while minimized. Android can still end the session.");
         ui.add_space(8.);
         ui.collapsing("Permanent MCP gateway",|ui|{
-            ui.label(super::gateway::ORIGIN);
-            ui.small("Enter your private connect code. LocalTunnel terminates HTTPS and forwards requests over unencrypted TCP. Enable only on a trusted network. Anyone with this URL can use enabled tools.");
+            ui.small("Default: your Vercel gateway. Custom gateways must implement /api/register and /api/mcp/<code>. Only use a server you control: it receives the private code and tunnel token.");
+            ui.small("LocalTunnel forwards requests over unencrypted TCP after HTTPS termination.");
             let s=&mut self.mcp.settings;
+            ui.label("Gateway HTTPS origin");
+            if ui.add_enabled(!s.gateway_enabled,egui::TextEdit::singleline(&mut s.gateway_origin).char_limit(260).hint_text(super::settings::DEFAULT_GATEWAY_ORIGIN)).changed(){*changed=true}
+            if ui.add_enabled(!s.gateway_enabled,egui::Button::new("Use my Vercel default")).clicked(){
+                s.gateway_origin=super::settings::DEFAULT_GATEWAY_ORIGIN.into(); *changed=true;
+            }
+            let valid_origin=super::policy::valid_gateway_origin(&s.gateway_origin);
+            if !valid_origin {ui.small("Enter a bare HTTPS domain, without /api/mcp or other paths.");}
+            if s.gateway_enabled {ui.small("Disable gateway before changing its address or code.");}
             if ui.add_enabled(!s.gateway_enabled,egui::TextEdit::singleline(&mut s.gateway_code).password(true).char_limit(128).hint_text("Private connect code")).changed(){*changed=true}
             let valid=super::policy::valid_code(&s.gateway_code);
             if !valid {ui.small("Use 32–128 letters, digits, underscores or hyphens.");}
             if !s.require_token {ui.small("Enable the bearer token to use this gateway.");}
-            *changed|=ui.add_enabled(s.gateway_enabled || (s.require_token && valid),egui::Checkbox::new(&mut s.gateway_enabled,"Enable permanent URL")).changed();
+            *changed|=ui.add_enabled(s.gateway_enabled || (s.require_token && valid && valid_origin),egui::Checkbox::new(&mut s.gateway_enabled,"Enable permanent URL")).changed();
             if let Some(g)=&self.mcp.gateway{
                 ui.label(g.status());
             }
-            if valid && ui.button("Copy permanent MCP URL").clicked(){
-                super::ui::copy_text(ui.ctx(),format!("{}/api/mcp/{}",super::gateway::ORIGIN,s.gateway_code));
+            if valid && valid_origin && ui.button("Copy permanent MCP URL").clicked(){
+                super::ui::copy_text(ui.ctx(),format!("{}/api/mcp/{}",s.gateway_origin.trim_end_matches('/'),s.gateway_code));
             }
         });
         ui.add_space(12.);

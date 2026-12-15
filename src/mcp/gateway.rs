@@ -11,9 +11,6 @@ use std::sync::{
 };
 use std::time::Duration;
 
-pub const ORIGIN: &str = "https://rustudio-seven.vercel.app";
-const REGISTER: &str = "https://rustudio-seven.vercel.app/api/register";
-
 struct Worker {
     stop: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
@@ -22,6 +19,7 @@ struct Worker {
 pub struct Gateway {
     worker: Arc<Worker>,
     code_hash: blake3::Hash,
+    origin: String,
     port: u16,
 }
 impl Gateway {
@@ -40,10 +38,12 @@ impl Drop for Gateway {
 impl Mcp {
     pub(super) fn sync_gateway(&mut self) {
         let code = &self.settings.gateway_code;
+        let origin = self.settings.gateway_origin.trim_end_matches('/').to_owned();
         if !self.settings.gateway_enabled
             || !self.wanted()
             || !self.settings.require_token
             || !policy::valid_code(code)
+            || !policy::valid_gateway_origin(&self.settings.gateway_origin)
             || self.runtime.taken
             || self.server.is_none()
         {
@@ -56,7 +56,7 @@ impl Mcp {
         if self
             .gateway
             .as_ref()
-            .is_some_and(|g| g.port == port && g.code_hash == code_hash)
+            .is_some_and(|g| g.port == port && g.code_hash == code_hash && g.origin == origin)
         {
             return;
         }
@@ -68,12 +68,13 @@ impl Mcp {
         });
         let w = worker.clone();
         let code = code.clone();
+        let register = format!("{origin}/api/register");
         let tx = server.tunnel_tx.clone();
         let shared = server.shared.clone();
         if std::thread::Builder::new()
             .name("mcp-permanent".into())
             .spawn(move || {
-                w.run(code, tx, shared);
+                w.run(register, code, tx, shared);
             })
             .is_err()
         {
@@ -83,6 +84,7 @@ impl Mcp {
             worker,
             port,
             code_hash,
+            origin,
         });
     }
 }
@@ -123,7 +125,7 @@ impl Worker {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
-    fn run(&self, code: String, tx: Sender<server::Job>, shared: Arc<Mutex<server::Shared>>) {
+    fn run(&self, register: String, code: String, tx: Sender<server::Job>, shared: Arc<Mutex<server::Shared>>) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(12)))
             .max_redirects(0)
@@ -141,7 +143,7 @@ impl Worker {
                 let token = settings::new_token();
                 self.status("Registering tunnel");
                 let result = agent
-                    .post(REGISTER)
+                    .post(&register)
                     .send_json(json!({"key":code,"tunnelUrl":url,"token":token}))
                     .ok()
                     .and_then(read);
