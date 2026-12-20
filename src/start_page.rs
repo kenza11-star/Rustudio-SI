@@ -265,6 +265,8 @@ pub(super) enum Do {
     More(ExperienceSource),
     Account,
     Settings,
+    /// Back to the workspace launcher (src/workspace_ui.rs).
+    Workspaces,
     Copy(String),
 }
 
@@ -1084,6 +1086,7 @@ impl Editor {
                 }
                 Do::Account => self.game.account.open = !self.game.account.open,
                 Do::Settings => self.ui.studio_settings.open = !self.ui.studio_settings.open,
+                Do::Workspaces => self.workspaces.open_launcher(),
                 Do::Copy(s) => ctx.copy_text(s),
             }
         }
@@ -1344,6 +1347,9 @@ impl Editor {
             .clicked()
         {
             todo.push(Do::OpenFolder);
+        }
+        if self.workspaces.enabled() && big(ui, "Workspaces", theme::panel_alt()).on_hover_text("Switch between Roblox Studio and Drawing Studio").clicked() {
+            todo.push(Do::Workspaces);
         }
         ui.add_space(if touch { 10.0 } else { 14.0 });
         ui.label(RichText::new("JUMP TO").small().color(theme::text_dim()));

@@ -81,7 +81,9 @@ pub fn valid_stamp(admitted: (u64, u64), current: (u64, u64), write: bool) -> bo
 }
 
 pub fn headless(tool: &str) -> bool {
-    matches!(
+    // Drawing is CPU-only (no surface needed), so agents can draw while the app is backgrounded.
+    tool.starts_with("draw_")
+        || matches!(
         tool,
         "session_info"
             | "get_tree"
@@ -101,7 +103,7 @@ pub fn headless(tool: &str) -> bool {
             | "clone_instance"
             | "move_instance"
             | "delete_instances"
-    )
+        )
 }
 
 pub fn recoverable(tool: &str, saved: Option<&str>, current: Option<&str>) -> bool {

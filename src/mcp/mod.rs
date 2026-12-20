@@ -32,6 +32,8 @@ mod journal;
 mod runtime;
 mod observe;
 mod controls;
+mod workspace_gate;
+pub use workspace_gate::{Link, LinkState};
 #[cfg(target_os = "android")]
 mod gateway;
 #[cfg(not(target_arch = "wasm32"))]
@@ -906,7 +908,12 @@ impl crate::app::Editor {
     }
 
     /// Runs a call (allowed, confirmed).
-    pub(crate) fn mcp_run(&mut self, job: Job, act: u64) {
+    pub(crate) fn mcp_run(&mut self, mut job: Job, act: u64) {
+        // `workspace` addresses the router (checked in mcp_gate), not the tool: handlers,
+        // some of which refuse unknown fields, never see it.
+        if let Some(args) = job.args.as_object_mut() {
+            args.remove("workspace");
+        }
         let before = self.observe_before(&job, act);
         let step = self.mcp_call(&job.tool, &job.args);
         if let Step::Done(ref result) = step {
@@ -936,6 +943,9 @@ impl crate::app::Editor {
     /// Whether a call may run: Err(why not), Ok(needs the person's OK).
     fn mcp_gate(&self, job: &Job) -> Result<bool, String> {
         let def = tools::find(&job.tool).ok_or_else(|| format!("Unknown tool {}", job.tool))?;
+        // Exclusive workspace router (src/workspace.rs): a call aimed at a workspace that
+        // isn't active stops here, before any handler. admit and pump both run this gate.
+        self.workspaces.authorize(&job.tool, &job.args)?;
         let s = &self.mcp.settings;
         let off = |g: Group| format!("The \"{}\" tool group is off in this rustudio window (top bar > MCP > Allowed tools).", g.label());
         if !s.groups.allows(def.group) {

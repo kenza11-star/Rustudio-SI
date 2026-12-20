@@ -443,6 +443,11 @@ pub struct Editor {
     pub pending_user_shot: Option<PathBuf>,
     /// The Start Page (src/start_page.rs): shown when nothing is open.
     pub start: crate::start_page::StartPage,
+    /// Which workspace is active and whether the launcher is showing
+    /// (src/workspace.rs); the MCP gate asks it before a call runs.
+    pub workspaces: crate::workspace::Router,
+    /// The Drawing Studio document, brush and tool state (src/drawing).
+    pub drawing: crate::drawing::Studio,
     /// File > Experience Settings (src/game_settings_ui.rs).
     pub game_settings: crate::game_settings_ui::GameSettingsState,
     /// Compact floating window for File > Avatar Settings (src/studio_panels.rs).
@@ -929,6 +934,8 @@ impl RustudioApp {
             ui: crate::studio_ui::UiState::default(),
             pending_user_shot: None,
             start: Default::default(),
+            workspaces: Default::default(),
+            drawing: Default::default(),
             game_settings: Default::default(),
             avatar_settings_open: false,
             collaborate: Default::default(),
@@ -1084,8 +1091,23 @@ impl RustudioApp {
         let plain = ed.harness.plain();
         // RUSTUDIO_START_PAGE=1 forces it (screenshots of the page itself).
         let forced = std::env::var_os("RUSTUDIO_START_PAGE").is_some();
+        // Workspace launcher (src/workspace_ui.rs): always reachable on Android, where the
+        // Start Page has a Workspaces button; RUSTUDIO_WORKSPACES=1 turns it on elsewhere.
+        // Test loops, forced Start Page shots and headless runs never get it.
+        #[cfg(target_os = "android")]
+        let launcher_wanted = !rustudio_core::android_ffi::is_test_loop();
+        #[cfg(not(target_os = "android"))]
+        let launcher_wanted = std::env::var_os("RUSTUDIO_WORKSPACES").is_some();
+        if launcher_wanted && !forced && !ed.harness.run.no_ui {
+            ed.workspaces.enable();
+            // The drawing is kept on disk too; it comes back lazily with the first draw_* call or screen.
+            #[cfg(not(target_arch = "wasm32"))]
+            ed.drawing.enable_autosave(&crate::drawing::Studio::default_dir());
+        }
         if !ed.harness.run.no_ui && (forced || (!open_local && !demo && plain && std::env::var_os("RUSTUDIO_NO_START_PAGE").is_none())) {
             ed.show_start_page();
+            // The first screen: the launcher over the Start Page (a no-op unless enabled).
+            ed.workspaces.open_launcher();
             let page = std::env::var("RUSTUDIO_START_PAGE").unwrap_or_default();
             ed.start.open_page(&page);
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2072,6 +2094,7 @@ impl Editor {
             }
             Purpose::ImportLocalPlugins => {}
             Purpose::TerrainImage { height } => self.load_import_image(path, height),
+            Purpose::DrawReference => self.load_drawing_reference(path),
             Purpose::NativePlugin { plugin_id, tag } => {
                 self.native_plugin_handle_file(&plugin_id, &tag, path)
             }
@@ -5136,6 +5159,7 @@ fn apply_mobile_paste_events(events: &mut Vec<egui::Event>, paste_key_pressed: b
 
 impl eframe::App for RustudioApp {
     fn on_exit(&mut self) {
+        let _ = self.ed.drawing.flush_autosave();
         #[cfg(not(target_arch = "wasm32"))]
         self.ed.flush_clip_scene();
         self.ed.flush_camera_state();
@@ -6347,6 +6371,19 @@ impl RustudioApp {
         if ed.setup_screen_ui(ui) {
             ed.virtual_mouse.show(&ctx, egui::Rect::NOTHING, true);
             ed.account_window(&ctx);
+            finish_mobile_ime_and_clipboard(&ctx);
+            self.watchdog.complete();
+            return;
+        }
+        // Workspace launcher, or the Drawing Studio placeholder while it is the active
+        // workspace. MCP keeps ticking: calls are answered (and rejected) as usual.
+        if ed.workspace_ui(ui) {
+            ed.virtual_mouse.show(&ctx, egui::Rect::NOTHING, true);
+            ed.confirm_ui(&ctx);
+            ed.studio_settings_ui(&ctx);
+            ed.account_window(&ctx);
+            ed.mcp_windows(&ctx);
+            ed.mcp_tick(&ctx);
             finish_mobile_ime_and_clipboard(&ctx);
             self.watchdog.complete();
             return;

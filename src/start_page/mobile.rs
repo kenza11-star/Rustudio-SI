@@ -852,6 +852,33 @@ impl Editor {
                         }
                     }
 
+                    // Circular Workspaces button: back to the launcher (only when the
+                    // launcher is part of this run).
+                    if self.workspaces.enabled() {
+                        let (wr, wresp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                        let w_active = wresp.hovered() || wresp.is_pointer_button_down_on();
+                        let wp = ui.painter();
+                        wp.circle_filled(wr.center(), 18.0, if w_active { card_hover_bg() } else { secondary_btn_bg() });
+                        wp.circle_stroke(
+                            wr.center(),
+                            18.0,
+                            Stroke::new(1.0, if w_active { theme::select() } else { card_border() }),
+                        );
+                        ti::paint(
+                            wp,
+                            Rect::from_center_size(wr.center(), Vec2::splat(17.0)),
+                            "layout-grid",
+                            theme::text(),
+                        );
+                        if w_active {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if wresp.on_hover_text("Workspaces").clicked() {
+                            crate::android_bridge::haptic(crate::android_bridge::HapticKind::Tick);
+                            todo.push(Do::Workspaces);
+                        }
+                    }
+
                     if landscape_brand_w.is_some() {
                         ui.add_space(4.0);
                         let search_w = (ui.available_width() - 2.0).max(160.0);

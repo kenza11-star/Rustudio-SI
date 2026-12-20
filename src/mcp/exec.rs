@@ -140,6 +140,8 @@ impl Editor {
             "file_sync_apply" => self.mcp_writable().and_then(|_| self.file_sync_mcp_apply(a)).map(|j| ToolResult::json(&j).into()),
             #[cfg(not(target_arch = "wasm32"))]
             "file_sync_detach" => self.file_sync_mcp_detach(a).map(|j| ToolResult::json(&j).into()),
+            // Drawing Studio: the draw_* tools run on the editor's Studio (src/drawing/api.rs).
+            t if t.starts_with("draw_") => crate::drawing::api::call(&mut self.drawing, t, a).map(|content| ToolResult { content, is_error: false }.into()),
             _ => Err(format!("Unknown tool {tool}")),
         };
         r.unwrap_or_else(|e| Step::Done(ToolResult::error(e)))
@@ -219,6 +221,7 @@ impl Editor {
             "game_name": doc.dom.get_by_ref(doc.dom.root_ref()).map(|i| i.name.clone()),
             "mcp": { "url": self.mcp.url(), "groups": groups, "confirm": format!("{:?}", self.mcp.settings.confirm).to_lowercase() },
             "other_windows": others,
+            "workspace": self.workspaces.status_json(),
         }))
     }
 
