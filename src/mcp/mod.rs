@@ -34,7 +34,8 @@ mod observe;
 mod controls;
 mod workspace_gate;
 pub use workspace_gate::{Link, LinkState};
-#[cfg(target_os = "android")]
+// The worker is portable and tested on desktop; only the Android build wires it to the app.
+#[cfg(any(target_os = "android", test))]
 mod gateway;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_relay;
