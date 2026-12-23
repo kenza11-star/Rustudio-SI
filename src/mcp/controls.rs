@@ -86,6 +86,46 @@ mod display_tests {
     }
 }
 
+/// Android shuts the MCP server down when the app leaves the screen (src/native_loop.rs)
+/// unless the keep-alive service is running. The service may only be started while the app
+/// is on screen, and is asked for once, so a refused permission or "Stop" is respected.
+pub(super) fn should_start_keep_alive(serving: bool, suspended: bool, asked: bool, running: bool) -> bool {
+    serving && !suspended && !asked && !running
+}
+
+#[cfg(target_os = "android")]
+impl super::Mcp {
+    /// Keeps agents connected while the person is in another app (their AI chat, usually).
+    pub(super) fn keep_background_alive(&mut self, suspended: bool) {
+        use rustudio_core::android_ffi;
+        let serving = self.wanted() || self.gateway.is_some();
+        if !serving {
+            self.keep_alive_asked = false;
+            return;
+        }
+        if self.keep_alive_asked || suspended {
+            return;
+        }
+        if should_start_keep_alive(serving, suspended, false, android_ffi::keep_alive_running()) {
+            android_ffi::set_keep_alive(true);
+        }
+        self.keep_alive_asked = true;
+    }
+}
+
+#[cfg(test)]
+mod keep_alive_tests {
+    #[test]
+    fn the_service_starts_once_while_on_screen_and_only_when_mcp_serves() {
+        use super::should_start_keep_alive as start;
+        assert!(start(true, false, false, false));
+        assert!(!start(false, false, false, false), "MCP is off");
+        assert!(!start(true, true, false, false), "Android refuses a start from the background");
+        assert!(!start(true, false, true, false), "asked already: a refusal or Stop stays");
+        assert!(!start(true, false, false, true), "already running");
+    }
+}
+
 impl Editor {
     #[cfg(target_os = "android")]
     pub(super) fn android_controls(&mut self, ui: &mut egui::Ui, changed: &mut bool) {

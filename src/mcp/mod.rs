@@ -322,6 +322,9 @@ pub struct Mcp {
     observer: observe::Observer,
     #[cfg(target_os = "android")]
     gateway: Option<gateway::Gateway>,
+    /// The keep-alive service was already requested for this MCP session.
+    #[cfg(target_os = "android")]
+    keep_alive_asked: bool,
     pub settings: McpSettings,
     /// Where the settings are kept (None: this run doesn't keep them).
     #[cfg(not(target_arch = "wasm32"))]
@@ -368,6 +371,8 @@ impl Default for Mcp {
             observer: Default::default(),
             #[cfg(target_os = "android")]
             gateway: None,
+            #[cfg(target_os = "android")]
+            keep_alive_asked: false,
             settings: McpSettings::default(),
             #[cfg(not(target_arch = "wasm32"))]
             settings_file: None,
@@ -817,7 +822,10 @@ impl crate::app::Editor {
             self.mcp.sync_server_web(ctx, &info);
         }
         #[cfg(target_os = "android")]
-        self.mcp.sync_gateway();
+        {
+            self.mcp.sync_gateway();
+            self.mcp.keep_background_alive(self.app_suspended);
+        }
         self.mcp.output.sync(&self.game.log, self.game.log_drained);
         let rev = (self.game.doc.id, self.game.doc.revision);
         if (self.mcp.doc_rev.0, self.mcp.doc_rev.1) != rev {

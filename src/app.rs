@@ -531,6 +531,8 @@ pub struct RustudioApp {
     egui_ctx: Option<egui::Context>,
     last_hidden_tick: Instant,
     last_mcp_bg_tick: Instant,
+    /// When background work last saved the drawing and Motion X projects.
+    last_bg_flush: Instant,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     touch_scroll: crate::touch_scroll::TouchScroll,
     /// Last `rustudio_engine::theme::rev()` applied to `egui_ctx`.
@@ -1170,6 +1172,7 @@ impl RustudioApp {
             egui_ctx: None,
             last_hidden_tick: Instant::now(),
             last_mcp_bg_tick: Instant::now(),
+            last_bg_flush: Instant::now(),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             touch_scroll: Default::default(),
             applied_theme_rev: theme::rev(),
@@ -5882,6 +5885,12 @@ impl RustudioApp {
             #[cfg(target_os = "android")]
             if self.ed.app_suspended {
                 self.ed.autosave_tick(&ctx);
+                // No frames run here, so the workspaces' own idle timers do not advance.
+                if now >= self.last_bg_flush + std::time::Duration::from_secs(5) {
+                    self.last_bg_flush = now;
+                    let _ = self.ed.drawing.flush_autosave();
+                    let _ = self.ed.motion.flush_autosave();
+                }
             }
         }
         let has_work = self.ed.mcp.has_urgent_work();

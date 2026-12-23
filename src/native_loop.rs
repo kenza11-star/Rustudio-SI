@@ -337,6 +337,8 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                     app.ed.app_suspended = true;
                     app.ed.app_suspended_at = Some(rustudio_core::time::Instant::now());
                     app.ed.autosave_on_suspend();
+                    let _ = app.ed.drawing.flush_autosave();
+                    let _ = app.ed.motion.flush_autosave();
                     #[cfg(target_os = "android")]
                     if !rustudio_core::android_ffi::keep_alive_running() {
                         app.ed.mcp.suspend_transports();

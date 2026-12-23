@@ -107,6 +107,14 @@ pub fn headless(tool: &str) -> bool {
         )
 }
 
+/// What an agent is told when a tool needs the screen and the app is in the background.
+/// It says plainly that the connection is fine, so nobody is sent looking for a lost one.
+pub fn background_refusal(tool: &str) -> String {
+    format!(
+        "Rustudio is connected, but it is in the background and \"{tool}\" needs it on screen. This is not a lost connection: ask the person to open Rustudio, then retry. Reading and editing tools (get_tree, get_properties, get_source, set_properties, set_source, create_instance), draw_* and motion_* keep working meanwhile."
+    )
+}
+
 pub fn recoverable(tool: &str, saved: Option<&str>, current: Option<&str>) -> bool {
     saved.is_some()
         && saved == current

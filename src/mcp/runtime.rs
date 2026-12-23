@@ -128,7 +128,7 @@ impl Editor {
         {
             Err("MCP queue is full. Check the current operation before retrying.".into())
         } else if self.app_suspended && !policy::headless(&job.tool) {
-            Err("This operation requires a visible editor.".into())
+            Err(policy::background_refusal(&job.tool))
         } else {
             self.mcp_gate(&job)
         };
@@ -210,7 +210,7 @@ impl Editor {
             {
                 Err("Project or revision changed while queued. Inspect current state before submitting again.".into())
             } else if self.app_suspended && !policy::headless(&q.job.tool) {
-                Err("This operation requires a visible editor.".into())
+                Err(policy::background_refusal(&q.job.tool))
             } else if !policy::background_write_allowed(self.app_suspended, write, low_memory) {
                 Err("Android reports low memory. Background write did not run. Reopen the editor or free memory and inspect state before retrying.".into())
             } else if write
