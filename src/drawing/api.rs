@@ -1819,7 +1819,7 @@ mod tests {
         run(&mut s, "draw_canvas", json!({"action": "reference_set", "path": o.to_str().unwrap()}));
         assert_eq!(s.reference.as_ref().unwrap().name, "x.png");
         let v = run(&mut s, "draw_canvas", json!({"action": "save", "path": "ref-test/relative.png"}));
-        assert!(v["path"].as_str().unwrap().ends_with("ref-test/relative.png"));
+        assert!(std::path::Path::new(v["path"].as_str().unwrap()).ends_with("ref-test/relative.png"), "{v}");
         let _ = std::fs::remove_dir_all(Studio::default_dir().join("ref-test"));
         let _ = std::fs::remove_dir_all(&outside);
     }
