@@ -42,11 +42,11 @@ fn lexical(path: &str, default_dir: &Path) -> Result<PathBuf, String> {
     Ok(if p.is_absolute() { p.to_path_buf() } else { default_dir.join(p) })
 }
 
-fn check_extension(p: &Path) -> Result<(), String> {
+fn check_extension(p: &Path, exts: &[&str]) -> Result<(), String> {
     let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
     match ext {
-        Some(e) if EXTENSIONS.contains(&e.as_str()) => Ok(()),
-        _ => Err("Only .png, .jpg, .jpeg and .rsd files can be used.".into()),
+        Some(e) if exts.contains(&e.as_str()) => Ok(()),
+        _ => Err(format!("Only {} files can be used.", exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", "))),
     }
 }
 
@@ -65,8 +65,13 @@ fn inside(p: &Path, roots: &[PathBuf]) -> bool {
 /// A file to read: it exists, is a regular file inside a root, has an allowed
 /// extension and is not larger than `MAX_READ_BYTES`.
 pub fn resolve_read(path: &str, default_dir: &Path, grants: &[PathBuf]) -> Result<PathBuf, String> {
+    resolve_read_ext(path, default_dir, grants, &EXTENSIONS, MAX_READ_BYTES)
+}
+
+/// `resolve_read` for another set of file types and size limit (Motion X media).
+pub fn resolve_read_ext(path: &str, default_dir: &Path, grants: &[PathBuf], exts: &[&str], max_bytes: u64) -> Result<PathBuf, String> {
     let p = lexical(path, default_dir)?;
-    check_extension(&p)?;
+    check_extension(&p, exts)?;
     let real = std::fs::canonicalize(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     if !inside(&real, &roots(default_dir, grants)) {
         return Err(denied(&p, default_dir));
@@ -75,8 +80,8 @@ pub fn resolve_read(path: &str, default_dir: &Path, grants: &[PathBuf]) -> Resul
     if !meta.is_file() {
         return Err(format!("{} is not a file.", p.display()));
     }
-    if meta.len() > MAX_READ_BYTES {
-        return Err(format!("{} is too large ({} MB; the limit is {} MB).", p.display(), meta.len() / (1024 * 1024), MAX_READ_BYTES / (1024 * 1024)));
+    if meta.len() > max_bytes {
+        return Err(format!("{} is too large ({} MB; the limit is {} MB).", p.display(), meta.len() / (1024 * 1024), max_bytes / (1024 * 1024)));
     }
     Ok(real)
 }
@@ -84,8 +89,13 @@ pub fn resolve_read(path: &str, default_dir: &Path, grants: &[PathBuf]) -> Resul
 /// A file to write: the folder is created inside a root, an existing link is
 /// never followed, and the extension is allowed.
 pub fn resolve_write(path: &str, default_dir: &Path, grants: &[PathBuf]) -> Result<PathBuf, String> {
+    resolve_write_ext(path, default_dir, grants, &EXTENSIONS)
+}
+
+/// `resolve_write` for another set of file types.
+pub fn resolve_write_ext(path: &str, default_dir: &Path, grants: &[PathBuf], exts: &[&str]) -> Result<PathBuf, String> {
     let p = lexical(path, default_dir)?;
-    check_extension(&p)?;
+    check_extension(&p, exts)?;
     let rs = roots(default_dir, grants);
     // Which root is it under, judged by the written path before any folder exists.
     let root = rs.iter().find(|r| p.starts_with(r) || p.starts_with(canon(r))).ok_or_else(|| denied(&p, default_dir))?;

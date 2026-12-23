@@ -26,6 +26,7 @@ pub mod virtual_keyboard;
 pub mod virtual_mouse;
 pub mod setup_screen;
 pub mod drawing;
+pub mod motion;
 pub mod workspace;
 pub mod workspace_ui;
 pub mod command_bar;

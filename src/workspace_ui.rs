@@ -76,7 +76,9 @@ impl Editor {
         }
         let launcher = self.workspaces.launcher_open();
         let drawing = self.workspaces.shows_drawing();
-        if !launcher && !drawing {
+        let motion = self.workspaces.shows_motion();
+        self.motion.autosave_tick(now);
+        if !launcher && !drawing && !motion {
             return false;
         }
         let ctx = ui.ctx().clone();
@@ -86,6 +88,16 @@ impl Editor {
         let mut act: Option<Act> = None;
         if launcher {
             launcher_screen(ui, &link, notice.as_deref(), active, &mut act);
+        } else if motion {
+            let out = crate::motion::ui::show(&mut self.motion, ui, &link, notice.as_deref());
+            if std::mem::take(&mut self.motion.ui.want_media_pick) {
+                self.pick_motion_media();
+            }
+            if out.back {
+                act = Some(Act::Launcher);
+            } else if out.activity {
+                act = Some(Act::Activity);
+            }
         } else {
             let out = crate::drawing::ui::show(&mut self.drawing, ui, &link, notice.as_deref());
             if std::mem::take(&mut self.drawing.ui.want_reference_pick) {
@@ -118,6 +130,30 @@ impl Editor {
 }
 
 impl Editor {
+    /// Motion X > Add media: asks for an image, video or audio file.
+    fn pick_motion_media(&mut self) {
+        if self.harness.selftest.is_some() {
+            return;
+        }
+        use crate::file_dialog::{Kind, Purpose};
+        let d = rfd::AsyncFileDialog::new().add_filter("Media", &crate::motion::media::EXTENSIONS);
+        self.dialogs.start(Purpose::MotionMedia, d, Kind::PickFile);
+    }
+
+    /// The media file chosen for Motion X. Only that file is opened up to the MCP
+    /// file tools for this session.
+    pub fn load_motion_media(&mut self, path: std::path::PathBuf) {
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        if !self.motion.grants.contains(&real) {
+            self.motion.grants.push(real.clone());
+        }
+        let args = serde_json::json!({"action": "import", "path": real.to_string_lossy()});
+        match crate::motion::api::call(&mut self.motion, "motion_media", &args) {
+            Ok(_) => self.motion.ui.say("Media imported".to_string()),
+            Err(e) => self.motion.ui.say(e),
+        }
+    }
+
     /// Drawing Studio > File > Load reference: asks for the picture to redraw.
     fn pick_drawing_reference(&mut self) {
         if self.harness.selftest.is_some() {
@@ -278,23 +314,20 @@ fn launcher_screen(ui: &mut egui::Ui, link: &Link, notice: Option<&str>, active:
             egui::ScrollArea::vertical().id_salt("ws_cards_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 let area = ui.available_rect_before_wrap();
                 let gap = 16.0;
-                let stacked = area.width() < 560.0;
+                let n = Workspace::ALL.len() as f32;
+                let stacked = area.width() < 700.0;
                 let card_h = if stacked { 250.0 } else { area.height().clamp(210.0, 400.0) };
-                let card_w = if stacked { area.width() } else { ((area.width() - gap) / 2.0).floor() };
-                let (a, b) = if stacked {
-                    (
-                        Rect::from_min_size(area.min, Vec2::new(card_w, card_h)),
-                        Rect::from_min_size(Pos2::new(area.min.x, area.min.y + card_h + gap), Vec2::new(card_w, card_h)),
-                    )
-                } else {
-                    (
-                        Rect::from_min_size(area.min, Vec2::new(card_w, card_h)),
-                        Rect::from_min_size(Pos2::new(area.min.x + card_w + gap, area.min.y), Vec2::new(card_w, card_h)),
-                    )
-                };
-                let total = if stacked { card_h * 2.0 + gap } else { card_h };
+                let card_w = if stacked { area.width() } else { ((area.width() - gap * (n - 1.0)) / n).floor() };
+                let rects: Vec<Rect> = (0..Workspace::ALL.len())
+                    .map(|i| {
+                        let step = i as f32;
+                        let at = if stacked { Pos2::new(area.min.x, area.min.y + step * (card_h + gap)) } else { Pos2::new(area.min.x + step * (card_w + gap), area.min.y) };
+                        Rect::from_min_size(at, Vec2::new(card_w, card_h))
+                    })
+                    .collect();
+                let total = if stacked { card_h * n + gap * (n - 1.0) } else { card_h };
                 ui.allocate_rect(Rect::from_min_size(area.min, Vec2::new(area.width(), total)), Sense::hover());
-                for (rect, ws) in [(a, Workspace::RobloxStudio), (b, Workspace::DrawingStudio)] {
+                for (rect, ws) in rects.into_iter().zip(Workspace::ALL) {
                     if workspace_card(ui, rect, ws, active == ws) {
                         *act = Some(Act::Open(ws));
                     }
@@ -309,6 +342,7 @@ fn workspace_card(ui: &mut egui::Ui, rect: Rect, ws: Workspace, is_active: bool)
     let (icon, subtitle, features) = match ws {
         Workspace::RobloxStudio => ("cube", "Build and test experiences", "3D editor · Luau · Play test"),
         Workspace::DrawingStudio => ("palette", "Draw, paint and edit", "Canvas · Brushes · Layers"),
+        Workspace::MotionX => ("movie", "Edit motion and video", "Timeline · Keyframes · Effects"),
     };
     let p = ui.painter().clone();
     let cr = CornerRadius::same(14);
@@ -358,6 +392,7 @@ fn workspace_card(ui: &mut egui::Ui, rect: Rect, ws: Workspace, is_active: bool)
         match ws {
             Workspace::RobloxStudio => paint_roblox_preview(&p, pv),
             Workspace::DrawingStudio => paint_drawing_preview(&p, pv),
+            Workspace::MotionX => paint_motion_preview(&p, pv),
         }
     }
 
@@ -507,6 +542,24 @@ fn paint_roblox_preview(p: &egui::Painter, r: Rect) {
 }
 
 /// A schematic canvas with a layers strip. Decoration only.
+fn paint_motion_preview(p: &egui::Painter, r: Rect) {
+    p.rect_filled(r, CornerRadius::same(6), Color32::from_rgb(24, 25, 30));
+    let top = Rect::from_min_max(r.min + Vec2::new(10.0, 10.0), Pos2::new(r.max.x - 10.0, r.min.y + r.height() * 0.55));
+    p.rect_filled(top, CornerRadius::same(4), Color32::from_rgb(8, 8, 10));
+    p.circle_filled(top.center(), top.height() * 0.22, Color32::from_rgb(150, 110, 220));
+    let colors = [Color32::from_rgb(224, 160, 60), Color32::from_rgb(150, 110, 220), Color32::from_rgb(90, 180, 90)];
+    let y0 = top.max.y + 10.0;
+    let row = ((r.max.y - 8.0 - y0) / 3.0).max(6.0);
+    for (i, c) in colors.iter().enumerate() {
+        let w = r.width() - 20.0;
+        let x = r.min.x + 10.0 + w * 0.12 * i as f32;
+        let bar = Rect::from_min_size(Pos2::new(x, y0 + row * i as f32 + 2.0), Vec2::new(w * (0.75 - 0.15 * i as f32), row - 4.0));
+        p.rect_filled(bar, CornerRadius::same(3), *c);
+    }
+    let px = r.min.x + r.width() * 0.4;
+    p.line_segment([Pos2::new(px, y0 - 4.0), Pos2::new(px, r.max.y - 4.0)], Stroke::new(1.5, Color32::from_rgb(240, 80, 70)));
+}
+
 fn paint_drawing_preview(p: &egui::Painter, r: Rect) {
     let cr = CornerRadius::same(8);
     p.rect_filled(r, cr, theme::panel_dark());

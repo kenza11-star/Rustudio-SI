@@ -20,16 +20,18 @@ use serde_json::{json, Value as J};
 pub enum Workspace {
     RobloxStudio,
     DrawingStudio,
+    MotionX,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 2] = [Workspace::RobloxStudio, Workspace::DrawingStudio];
+    pub const ALL: [Workspace; 3] = [Workspace::RobloxStudio, Workspace::DrawingStudio, Workspace::MotionX];
 
     /// The name an MCP client writes in a `workspace` argument.
     pub fn id(self) -> &'static str {
         match self {
             Workspace::RobloxStudio => "roblox_studio",
             Workspace::DrawingStudio => "drawing_studio",
+            Workspace::MotionX => "motion_x",
         }
     }
 
@@ -37,14 +39,16 @@ impl Workspace {
         match self {
             Workspace::RobloxStudio => "Roblox Studio",
             Workspace::DrawingStudio => "Drawing Studio",
+            Workspace::MotionX => "Motion X",
         }
     }
 
-    /// `roblox_studio` / `roblox`, `drawing_studio` / `drawing` (any case).
+    /// `roblox_studio` / `roblox`, `drawing_studio` / `drawing`, `motion_x` / `motion` (any case).
     pub fn from_id(id: &str) -> Option<Workspace> {
         match id.trim().to_ascii_lowercase().as_str() {
             "roblox_studio" | "roblox" => Some(Workspace::RobloxStudio),
             "drawing_studio" | "drawing" => Some(Workspace::DrawingStudio),
+            "motion_x" | "motion" | "motionx" => Some(Workspace::MotionX),
             _ => None,
         }
     }
@@ -59,6 +63,7 @@ pub fn tool_workspace(tool: &str) -> Option<Workspace> {
     match tool {
         "session_info" => None,
         t if t.starts_with("draw_") => Some(Workspace::DrawingStudio),
+        t if t.starts_with("motion_") => Some(Workspace::MotionX),
         _ => Some(Workspace::RobloxStudio),
     }
 }
@@ -122,6 +127,11 @@ impl Router {
         self.enabled && !self.launcher && self.active == Workspace::DrawingStudio
     }
 
+    /// The Motion X screen, on the same rule.
+    pub fn shows_motion(&self) -> bool {
+        self.enabled && !self.launcher && self.active == Workspace::MotionX
+    }
+
     /// Makes `to` the active workspace; the one that was active stops being
     /// active in the same step (there is one field, so two can't be).
     /// `blocker`: why the editor can't be left right now (Play running, a
@@ -154,9 +164,10 @@ impl Router {
             None | Some(J::Null) => None,
             Some(J::String(s)) => Some(Workspace::from_id(s).ok_or_else(|| {
                 format!(
-                    "Unknown workspace \"{s}\". Use \"{}\" or \"{}\".",
+                    "Unknown workspace \"{s}\". Use \"{}\", \"{}\" or \"{}\".",
                     Workspace::RobloxStudio.id(),
-                    Workspace::DrawingStudio.id()
+                    Workspace::DrawingStudio.id(),
+                    Workspace::MotionX.id()
                 )
             })?),
             Some(_) => return Err("\"workspace\" must be a string.".into()),
@@ -189,7 +200,7 @@ impl Router {
             "available": Workspace::ALL.iter().map(|w| w.id()).collect::<Vec<_>>(),
             "exclusive": true,
             "launcher": self.launcher_open(),
-            "note": "Tools named draw_* drive drawing_studio; every other tool drives roblox_studio. \
+            "note": "Tools named draw_* drive drawing_studio, motion_* drive motion_x; every other tool drives roblox_studio. \
                      A call is rejected while its workspace is not the active one.",
         })
     }
@@ -355,6 +366,6 @@ mod tests {
         assert_eq!(r.status_json()["exclusive"], true);
         r.switch(Workspace::DrawingStudio, None).unwrap();
         assert_eq!(r.status_json()["active"], "drawing_studio");
-        assert_eq!(r.status_json()["available"], json!(["roblox_studio", "drawing_studio"]));
+        assert_eq!(r.status_json()["available"], json!(["roblox_studio", "drawing_studio", "motion_x"]));
     }
 }

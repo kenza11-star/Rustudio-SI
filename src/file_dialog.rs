@@ -58,6 +58,8 @@ pub enum Purpose {
     AssistantAttach,
     /// Drawing Studio > File > Load reference: the picture to redraw.
     DrawReference,
+    /// Motion X > Add media: an image, video or audio file.
+    MotionMedia,
 }
 
 pub enum Kind {

@@ -56,3 +56,8 @@ autosave folder when the Drawing workspace is left, and is restored on the next 
 (`src/mcp/workspace_gate.rs`): rejection while inactive, the same calls working again after
 switching back, queued and awaiting-approval calls, the `workspace` argument, and the
 blockers.
+
+## Motion X
+
+A third workspace, `motion_x` (tools `motion_*`), for editing video projects. See MOTIONX.md.
+The person switches to it from the launcher, like the others.

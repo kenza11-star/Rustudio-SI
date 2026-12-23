@@ -448,6 +448,8 @@ pub struct Editor {
     pub workspaces: crate::workspace::Router,
     /// The Drawing Studio document, brush and tool state (src/drawing).
     pub drawing: crate::drawing::Studio,
+    /// The Motion X project (src/motion).
+    pub motion: crate::motion::Studio,
     /// File > Experience Settings (src/game_settings_ui.rs).
     pub game_settings: crate::game_settings_ui::GameSettingsState,
     /// Compact floating window for File > Avatar Settings (src/studio_panels.rs).
@@ -936,6 +938,7 @@ impl RustudioApp {
             start: Default::default(),
             workspaces: Default::default(),
             drawing: Default::default(),
+            motion: Default::default(),
             game_settings: Default::default(),
             avatar_settings_open: false,
             collaborate: Default::default(),
@@ -1103,6 +1106,8 @@ impl RustudioApp {
             // The drawing is kept on disk too; it comes back lazily with the first draw_* call or screen.
             #[cfg(not(target_arch = "wasm32"))]
             ed.drawing.enable_autosave(&crate::drawing::Studio::default_dir());
+            #[cfg(not(target_arch = "wasm32"))]
+            ed.motion.enable_autosave(&crate::motion::Studio::default_dir());
         }
         if !ed.harness.run.no_ui && (forced || (!open_local && !demo && plain && std::env::var_os("RUSTUDIO_NO_START_PAGE").is_none())) {
             ed.show_start_page();
@@ -2095,6 +2100,7 @@ impl Editor {
             Purpose::ImportLocalPlugins => {}
             Purpose::TerrainImage { height } => self.load_import_image(path, height),
             Purpose::DrawReference => self.load_drawing_reference(path),
+            Purpose::MotionMedia => self.load_motion_media(path),
             Purpose::NativePlugin { plugin_id, tag } => {
                 self.native_plugin_handle_file(&plugin_id, &tag, path)
             }
@@ -5160,6 +5166,7 @@ fn apply_mobile_paste_events(events: &mut Vec<egui::Event>, paste_key_pressed: b
 impl eframe::App for RustudioApp {
     fn on_exit(&mut self) {
         let _ = self.ed.drawing.flush_autosave();
+        let _ = self.ed.motion.flush_autosave();
         #[cfg(not(target_arch = "wasm32"))]
         self.ed.flush_clip_scene();
         self.ed.flush_camera_state();

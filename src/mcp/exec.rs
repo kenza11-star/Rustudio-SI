@@ -142,6 +142,8 @@ impl Editor {
             "file_sync_detach" => self.file_sync_mcp_detach(a).map(|j| ToolResult::json(&j).into()),
             // Drawing Studio: the draw_* tools run on the editor's Studio (src/drawing/api.rs).
             t if t.starts_with("draw_") => crate::drawing::api::call(&mut self.drawing, t, a).map(|content| ToolResult { content, is_error: false }.into()),
+            // Motion X: the motion_* tools run on the editor's Motion Studio (src/motion/api.rs).
+            t if t.starts_with("motion_") => crate::motion::api::call(&mut self.motion, t, a).map(|content| ToolResult { content, is_error: false }.into()),
             _ => Err(format!("Unknown tool {tool}")),
         };
         r.unwrap_or_else(|e| Step::Done(ToolResult::error(e)))

@@ -98,6 +98,9 @@ impl crate::app::Editor {
                 // Leaving the drawing: it is in memory and now on disk too.
                 let _ = self.drawing.flush_autosave();
             }
+            if left == Workspace::MotionX {
+                let _ = self.motion.flush_autosave();
+            }
             self.mcp.reject_queue(&format!(
                 "The active workspace changed from {} to {} before this call ran. Nothing was changed.",
                 left.title(),
@@ -381,6 +384,47 @@ mod tests {
         assert_eq!(fresh.doc.layers[1].px, before);
         assert_eq!(fresh.reference.as_ref().map(|r| (r.w, r.h)), Some((40, 30)));
         assert_eq!(ed.drawing.doc.layers[1].px, before, "and it never left memory");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn motion_x_works_through_the_gate_and_only_while_it_is_active() {
+        let ctx = egui::Context::default();
+        let mut app = editor(&ctx);
+        let ed = &mut app.ed;
+        let dir = std::env::temp_dir().join(format!("motion-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ed.motion.enable_autosave(&dir);
+        let off = call(ed, &ctx, "motion_info", json!({}));
+        assert!(off.is_error && off.summary().contains("Motion X is not the active workspace"), "{}", off.summary());
+        ed.switch_workspace(Workspace::MotionX).unwrap();
+        for (tool, args) in [
+            ("motion_info", json!({"presets": true})),
+            ("motion_project", json!({"action": "settings", "duration": 4000})),
+            ("motion_layers", json!({"action": "add", "type": "shape", "label": "box", "fill": "#ff0000"})),
+            ("motion_props", json!({"action": "set", "layer": "box", "property": "opacity", "value": 0.8})),
+            ("motion_keys", json!({"action": "add", "layer": "box", "property": "location", "t": 1.0, "value": [10, 10]})),
+            ("motion_effects", json!({"action": "add", "layer": "box", "effect": "gaussianblur"})),
+            ("motion_catalog", json!({"action": "search", "query": "glow"})),
+            ("motion_animate", json!({"layer": "box", "preset": "fade_in"})),
+            ("motion_media", json!({"action": "list"})),
+            ("motion_view", json!({"source": "layout", "t": 500})),
+        ] {
+            let r = call(ed, &ctx, tool, args.clone());
+            assert!(!r.is_error, "{tool} {args}: {}", r.summary());
+        }
+        let mut engine: Vec<&str> = crate::motion::api::TOOL_NAMES.to_vec();
+        engine.sort();
+        let mut catalog: Vec<&str> = crate::mcp::tools::TOOLS.iter().filter(|t| t.name.starts_with("motion_")).map(|t| t.name).collect();
+        catalog.sort();
+        assert_eq!(catalog, engine, "the MCP catalog lists exactly the tools the engine serves");
+        for wrong in ["draw_info", "get_tree"] {
+            let r = call(ed, &ctx, wrong, json!({"path": "Workspace"}));
+            assert!(r.is_error && r.summary().contains("not the active workspace"), "{wrong}: {}", r.summary());
+        }
+        ed.switch_workspace(Workspace::RobloxStudio).unwrap();
+        assert!(dir.join("autosave/current.xml").exists(), "leaving Motion X saves it");
+        assert!(!call(ed, &ctx, "get_tree", json!({"path": "Workspace"})).is_error);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

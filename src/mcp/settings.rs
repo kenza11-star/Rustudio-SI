@@ -33,10 +33,12 @@ pub enum Group {
     Live,
     /// Drawing Studio: reads and draws on the canvas, layers, brushes, files.
     Draw,
+    /// Motion X: projects, timeline, layers, keyframes, effects and media.
+    Motion,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [Group::Read, Group::Edit, Group::Play, Group::Places, Group::Live, Group::Draw];
+    pub const ALL: [Group; 7] = [Group::Read, Group::Edit, Group::Play, Group::Places, Group::Live, Group::Draw, Group::Motion];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Group {
             Group::Places => "places",
             Group::Live => "live",
             Group::Draw => "draw",
+            Group::Motion => "motion",
         }
     }
 
@@ -57,6 +60,7 @@ impl Group {
             Group::Places => "Open and save places",
             Group::Live => "Live Team Create writes",
             Group::Draw => "Draw (Drawing Studio)",
+            Group::Motion => "Motion (Motion X)",
         }
     }
 
@@ -68,6 +72,7 @@ impl Group {
             Group::Places => "Open a place file, a Roblox place or a Team Create session; save copies to files; upload assets to Roblox",
             Group::Live => "Edits while the open place is a live Team Create session reach every collaborator; committing and discarding script drafts",
             Group::Draw => "Drawing Studio: strokes, shapes, fills, layers, filters, selections, viewing the canvas, and saving or opening drawing files",
+            Group::Motion => "Motion X: video projects, layers, timeline, keyframes, effects, animation, media and saving scene files",
         }
     }
 }
@@ -103,12 +108,13 @@ pub struct Groups {
     pub places: bool,
     pub live: bool,
     pub draw: bool,
+    pub motion: bool,
 }
 
 impl Default for Groups {
     fn default() -> Self {
         // Live writes are off until the person turns them on.
-        Groups { read: true, edit: true, play: true, places: true, live: false, draw: true }
+        Groups { read: true, edit: true, play: true, places: true, live: false, draw: true, motion: true }
     }
 }
 
@@ -121,6 +127,7 @@ impl Groups {
             Group::Places => self.places,
             Group::Live => self.live,
             Group::Draw => self.draw,
+            Group::Motion => self.motion,
         }
     }
 
@@ -132,6 +139,7 @@ impl Groups {
             Group::Places => &mut self.places,
             Group::Live => &mut self.live,
             Group::Draw => &mut self.draw,
+            Group::Motion => &mut self.motion,
         }
     }
 }

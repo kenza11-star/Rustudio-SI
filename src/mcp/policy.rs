@@ -81,8 +81,9 @@ pub fn valid_stamp(admitted: (u64, u64), current: (u64, u64), write: bool) -> bo
 }
 
 pub fn headless(tool: &str) -> bool {
-    // Drawing is CPU-only (no surface needed), so agents can draw while the app is backgrounded.
+    // Drawing and Motion X are CPU-only (no surface needed), so agents can work while the app is backgrounded.
     tool.starts_with("draw_")
+        || tool.starts_with("motion_")
         || matches!(
         tool,
         "session_info"

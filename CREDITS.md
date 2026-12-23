@@ -93,3 +93,9 @@ When a Chinese, Japanese or Korean glyph is missing, native builds can cache
 See the [copyright notices](assets/fallback/NOTICE.txt),
 [SIL Open Font License](assets/fallback/OFL.txt) and
 [Twemoji credits and license](assets/fallback/Twemoji-LICENSE.md).
+
+## Motion X
+
+Based on AbsentMotion by the AbsentMotion authors, https://github.com/Comett1225/AbsentMotion
+(Apache License 2.0): effect definitions, shape templates and the scene format. The licence
+and NOTICE are in `assets/motion/`.
