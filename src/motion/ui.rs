@@ -38,6 +38,7 @@ pub struct UiState {
     toast_until: f64,
     preview: Option<egui::TextureHandle>,
     preview_key: (u64, i64),
+    thumbs: HashMap<String, egui::TextureHandle>,
     /// Values being dragged, committed as one undo step when the drag ends.
     drafts: HashMap<String, f64>,
     new_text: String,
@@ -51,6 +52,7 @@ impl UiState {
 
     pub fn reset_view(&mut self) {
         self.preview = None;
+        self.thumbs.clear();
         self.selected = None;
     }
 }
@@ -248,10 +250,27 @@ fn left_panel(st: &mut Studio, ui: &mut egui::Ui) {
                     ui.horizontal(|ui| {
                         if ui.button("+").on_hover_text("Add to the timeline").clicked() {
                             let kind = if mime.starts_with("video") { "video" } else if mime.starts_with("audio") { "audio" } else { "image" };
-                            let start = st.ui.t_ms.min(st.scene.total_ms() - 1);
-                            run(st, "motion_layers", json!({"action": "add", "type": kind, "media": name, "start": start}));
+                            if run(st, "motion_layers", json!({"action": "add", "type": kind, "media": name})) {
+                                st.ui.t_ms = 0;
+                            }
                         }
-                        ui.label(&name);
+                        let path = st.project_dir().join("media").join(&name);
+                        if !st.ui.thumbs.contains_key(&name) && mime.starts_with("image") {
+                            if let Some(p) = view::picture(&path) {
+                                let img = egui::ColorImage::from_rgba_unmultiplied([p.0, p.1], &p.2);
+                                let tex = ui.ctx().load_texture(&name, img, egui::TextureOptions::LINEAR);
+                                st.ui.thumbs.insert(name.clone(), tex);
+                            }
+                        }
+                        match st.ui.thumbs.get(&name) {
+                            Some(t) => {
+                                let size = t.size_vec2();
+                                ui.image((t.id(), size * (96.0 / size.x.max(size.y)))).on_hover_text(&name);
+                            }
+                            None => {
+                                ui.label(&name);
+                            }
+                        }
                     });
                 }
             });
@@ -477,7 +496,7 @@ fn preview(st: &mut Studio, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let key = (st.version, st.ui.t_ms);
     if st.ui.preview.is_none() || st.ui.preview_key != key {
-        let img = view::layout(&st.scene, st.ui.t_ms, 640);
+        let img = view::layout(&st.scene, st.ui.t_ms, 640, &st.project_dir());
         let color = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
         match st.ui.preview.as_mut() {
             Some(t) => t.set(color, egui::TextureOptions::LINEAR),

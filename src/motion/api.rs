@@ -604,7 +604,7 @@ fn view_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let size = int(a, "max_size").unwrap_or(if source == "layout" { 720 } else { 960 }).clamp(64, 1600) as usize;
     let (img, note) = match source {
         "timeline" => (view::timeline(&st.scene, t, size), "Rows from top: the last layer (drawn over the others) first; numbers on the left are layer indexes; numbers on top are seconds; white ticks are keyframes; the red line is t."),
-        "layout" => (view::layout(&st.scene, t, size), "Layout sketch at t: boxes and ellipses at their animated position, scale and opacity, with layer indexes. Not a render: no effects, rotation, fonts or media pixels."),
+        "layout" => (view::layout(&st.scene, t, size, &st.project_dir()), "Layout sketch at t: boxes and ellipses at their animated position, scale and opacity, with layer indexes. Not a render: no effects, rotation, fonts or media pixels."),
         other => return Err(format!("source is timeline or layout, not \"{other}\".")),
     };
     let body = json!({"t_ms": t, "duration_ms": total, "image": {"width": img.w, "height": img.h}, "note": note, "layers": all_layers(st)});
@@ -724,6 +724,19 @@ mod tests {
         run(&mut s, "motion_layers", json!({"action": "add", "type": "audio", "media": "song.mp3"}));
         assert!(!s.project_dir().join("media").join("x.png").exists(), "a failed import leaves no file");
         assert!(fails(&mut s, "motion_media", json!({"action": "import", "data": png, "name": "evil.sh"})).contains("extensions"));
+        let _ = std::fs::remove_dir_all(s.project_dir());
+    }
+
+    #[test]
+    fn an_imported_picture_is_really_drawn_in_the_layout() {
+        let mut s = st();
+        run(&mut s, "motion_project", json!({"action": "new", "name": unique("pix"), "title": "p", "width": 100, "height": 100}));
+        let red: Vec<u8> = [220u8, 10, 10, 255].repeat(16);
+        run(&mut s, "motion_media", json!({"action": "import", "data": b64::encode(&io::encode_png(&red, 4, 4).unwrap()), "name": "r.png"}));
+        run(&mut s, "motion_layers", json!({"action": "add", "type": "image", "media": "r.png"}));
+        let img = view::layout(&s.scene, 0, 100, &s.project_dir());
+        let i = (50 * img.w + 50) * 4;
+        assert_eq!(&img.rgba[i..i + 3], &[220, 10, 10]);
         let _ = std::fs::remove_dir_all(s.project_dir());
     }
 

@@ -70,6 +70,60 @@ impl Image {
     }
 }
 
+pub type Picture = std::rc::Rc<(usize, usize, Vec<u8>)>;
+
+/// The decoded picture at `path` (at most 1280 px), kept for the next frames.
+pub fn picture(path: &std::path::Path) -> Option<Picture> {
+    thread_local!(static CACHE: std::cell::RefCell<Vec<(std::path::PathBuf, Picture)>> = Default::default());
+    if let Some(p) = CACHE.with(|c| c.borrow().iter().find(|(k, _)| k == path).map(|(_, p)| p.clone())) {
+        return Some(p);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (w, h, px) = crate::drawing::io::decode_image(&bytes).ok()?;
+    let k = (1280.0 / w.max(h) as f64).min(1.0);
+    let (nw, nh) = (((w as f64 * k) as usize).max(1), ((h as f64 * k) as usize).max(1));
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        for x in 0..nw {
+            let i = (y * h / nh * w + x * w / nw) * 4;
+            out.extend_from_slice(&px[i..i + 4]);
+        }
+    }
+    let p: Picture = std::rc::Rc::new((nw, nh, out));
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 12 {
+            c.remove(0);
+        }
+        c.push((path.to_path_buf(), p.clone()));
+    });
+    Some(p)
+}
+
+impl Image {
+    /// Draws `pic` centered at (cx, cy) with half size (hw, hh), turned `degrees`.
+    fn picture(&mut self, pic: &Picture, cx: f64, cy: f64, hw: f64, hh: f64, degrees: f64, opacity: f64) {
+        if hw <= 0.0 || hh <= 0.0 {
+            return;
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let r = hw.hypot(hh);
+        let (pw, ph, px) = (pic.0, pic.1, &pic.2);
+        for y in ((cy - r).floor() as i64).max(0)..((cy + r).ceil() as i64).min(self.h as i64) {
+            for x in ((cx - r).floor() as i64).max(0)..((cx + r).ceil() as i64).min(self.w as i64) {
+                let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+                let u = (dx * cos + dy * sin) / (2.0 * hw) + 0.5;
+                let v = (dy * cos - dx * sin) / (2.0 * hh) + 0.5;
+                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                    continue;
+                }
+                let i = ((v * ph as f64) as usize * pw + (u * pw as f64) as usize) * 4;
+                self.px(x, y, [px[i], px[i + 1], px[i + 2]], opacity * px[i + 3] as f64 / 255.0);
+            }
+        }
+    }
+}
+
 pub fn type_color(layer: &Node) -> [u8; 3] {
     match layer.name.as_str() {
         "shape" if layer.get("fillVideo").is_some() => [86, 130, 224],
@@ -165,7 +219,7 @@ fn color_of(layer: &Node, t: f64) -> ([u8; 3], f64) {
 
 /// A sketch of where the layers are at `t_ms`: boxes and ellipses at their positions,
 /// scales and opacities. No effects, rotation, fonts or media pixels.
-pub fn layout(scene: &Scene, t_ms: i64, max_size: usize) -> Image {
+pub fn layout(scene: &Scene, t_ms: i64, max_size: usize, base: &std::path::Path) -> Image {
     let (sw, sh) = (scene.width() as f64, scene.height() as f64);
     let k = (max_size.clamp(64, 1600) as f64 / sw.max(sh)).min(1.0);
     let (w, h) = (((sw * k).round() as usize).max(8), ((sh * k).round() as usize).max(8));
@@ -201,6 +255,11 @@ pub fn layout(scene: &Scene, t_ms: i64, max_size: usize) -> Image {
             });
         let (hw, hh) = (size.first().copied().unwrap_or(60.0) * scale.first().copied().unwrap_or(1.0).abs() * k, size.get(1).copied().unwrap_or(60.0) * scale.get(1).copied().unwrap_or(1.0).abs() * k);
         let r = IRect::new((cx - hw).round() as i32, (cy - hh).round() as i32, (cx + hw).round() as i32, (cy + hh).round() as i32);
+        if let Some(pic) = layer.get("fillImage").and_then(|u| picture(&base.join(u))) {
+            let angle = transform_at(layer, "rotation", t).map(|v| v[0]).unwrap_or(0.0);
+            img.picture(&pic, cx, cy, hw, hh, angle, opacity);
+            continue;
+        }
         match layer.name.as_str() {
             "shape" if layer.get("fillType") == Some("media") => {
                 img.rect(r, type_color(layer), 0.45 * opacity);
