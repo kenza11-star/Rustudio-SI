@@ -255,7 +255,8 @@ pub fn layout(scene: &Scene, t_ms: i64, max_size: usize, base: &std::path::Path)
             });
         let (hw, hh) = (size.first().copied().unwrap_or(60.0) * scale.first().copied().unwrap_or(1.0).abs() * k, size.get(1).copied().unwrap_or(60.0) * scale.get(1).copied().unwrap_or(1.0).abs() * k);
         let r = IRect::new((cx - hw).round() as i32, (cy - hh).round() as i32, (cx + hw).round() as i32, (cy + hh).round() as i32);
-        if let Some(pic) = layer.get("fillImage").and_then(|u| picture(&base.join(u))) {
+        if let Some(mut pic) = layer.get("fillImage").and_then(|u| picture(&base.join(u))) {
+            pic = super::fx::apply(layer, pic, t);
             let angle = transform_at(layer, "rotation", t).map(|v| v[0]).unwrap_or(0.0);
             img.picture(&pic, cx, cy, hw, hh, angle, opacity);
             continue;

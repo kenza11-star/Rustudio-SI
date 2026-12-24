@@ -514,7 +514,7 @@ fn preview(st: &mut Studio, ui: &mut egui::Ui) {
         ui.painter().image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
     ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_gray(80)), StrokeKind::Outside);
-    ui.painter().text(Pos2::new(area.center().x, area.max.y - 2.0), egui::Align2::CENTER_BOTTOM, "Layout preview · effects and video are not rendered", egui::FontId::proportional(11.0), theme::text_dim());
+    ui.painter().text(Pos2::new(area.center().x, area.max.y - 2.0), egui::Align2::CENTER_BOTTOM, "Preview · color, blur, RGB split and vignette on images; video is not rendered", egui::FontId::proportional(11.0), theme::text_dim());
 }
 
 fn timeline(st: &mut Studio, ui: &mut egui::Ui) {

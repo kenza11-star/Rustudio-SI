@@ -658,7 +658,7 @@ mod tests {
         let info = run(&mut s, "motion_info", json!({"presets": true}));
         assert_eq!(info["layers"], 3);
         assert_eq!(info["rendering"]["connected"], false, "it says plainly that nothing renders");
-        assert_eq!(info["animation_presets"].as_array().unwrap().len(), 12);
+        assert_eq!(info["animation_presets"].as_array().unwrap().len(), 14);
 
         for source in ["timeline", "layout"] {
             let r = call(&mut s, "motion_view", &json!({"source": source, "t": 1500, "max_size": 640})).unwrap();

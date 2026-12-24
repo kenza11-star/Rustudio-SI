@@ -7,7 +7,7 @@ use serde_json::{json, Value as J};
 use super::scene::{check_easing, f6, parse_floats, Kind, Scene, TRANSFORMS};
 use super::xml::Node;
 
-pub const PRESETS: [&str; 12] = ["fade_in", "fade_out", "slide_in", "slide_out", "zoom_in", "zoom_out", "pop", "spin", "pulse", "shake", "float", "blink"];
+pub const PRESETS: [&str; 14] = ["beat", "slow_zoom", "fade_in", "fade_out", "slide_in", "slide_out", "zoom_in", "zoom_out", "pop", "spin", "pulse", "shake", "float", "blink"];
 
 const EASE_OUT: &str = "cubicBezier 0.22 1 0.36 1";
 const EASE_IN: &str = "cubicBezier 0.64 0 0.78 0";
@@ -99,6 +99,7 @@ pub struct Opts<'a> {
     pub amount: Option<f64>,
     pub count: usize,
     pub replace: bool,
+    pub bpm: f64,
 }
 
 impl<'a> Opts<'a> {
@@ -111,6 +112,7 @@ impl<'a> Opts<'a> {
             amount: a.get("amount").and_then(J::as_f64),
             count: a.get("count").and_then(J::as_u64).unwrap_or(0) as usize,
             replace: a.get("replace").and_then(J::as_bool).unwrap_or(false),
+            bpm: a.get("bpm").and_then(J::as_f64).unwrap_or(120.0),
         }
     }
 }
@@ -153,7 +155,7 @@ pub fn apply(scene: &mut Scene, ci: usize, preset: &str, o: &Opts) -> Result<Vec
     let prop = match preset {
         "fade_in" | "fade_out" | "blink" => "opacity",
         "slide_in" | "slide_out" | "shake" | "float" => "location",
-        "zoom_in" | "zoom_out" | "pop" | "pulse" => "scale",
+        "zoom_in" | "zoom_out" | "pop" | "pulse" | "beat" | "slow_zoom" => "scale",
         _ => "rotation",
     };
     if o.replace {
@@ -245,6 +247,29 @@ pub fn apply(scene: &mut Scene, ci: usize, preset: &str, o: &Opts) -> Result<Vec
                 key(scene, ci, "opacity", t0 + step * i as f64, &[if i % 2 == 1 { 0.0 } else { b }], Some("step 0.25 0"))?;
             }
         }
+        "beat" => {
+            if !(30.0..=300.0).contains(&o.bpm) {
+                return Err("bpm is 30..300.".into());
+            }
+            let b = base(scene, ci, "scale", vec![1.0, 1.0])?;
+            let big: Vec<f64> = b.iter().map(|x| x * (1.0 + o.amount.unwrap_or(0.15))).collect();
+            let step = 60.0 / o.bpm;
+            let mut t = delay;
+            while t + step * 0.6 <= layer_s && t - delay < step * 400.0 {
+                key(scene, ci, "scale", t, &big, Some(EASE_OUT))?;
+                key(scene, ci, "scale", t + step * 0.6, &b, Some("linear"))?;
+                if t + step <= layer_s {
+                    key(scene, ci, "scale", t + step - 0.02, &b, Some("linear"))?;
+                }
+                t += step;
+            }
+        }
+        "slow_zoom" => {
+            let b = base(scene, ci, "scale", vec![1.0, 1.0])?;
+            let big: Vec<f64> = b.iter().map(|x| x * (1.0 + o.amount.unwrap_or(0.12))).collect();
+            key(scene, ci, "scale", delay, &b, Some("linear"))?;
+            key(scene, ci, "scale", layer_s, &big, None)?;
+        }
         _ => unreachable!(),
     }
     notes.push(format!("{preset} on {prop}: {} s to {} s from the layer start", f6(t0), f6(t1)));
@@ -320,6 +345,8 @@ mod tests {
             ("blink", json!({"duration": 800, "count": 2}), "opacity", 5),
             ("zoom_in", json!({}), "scale", 2),
             ("zoom_out", json!({}), "scale", 2),
+            ("beat", json!({"bpm": 128}), "scale", 12),
+            ("slow_zoom", json!({}), "scale", 2),
         ] {
             let (mut s, ci) = scene_with_layer();
             apply(&mut s, ci, preset, &Opts::from_json(&o)).unwrap_or_else(|e| panic!("{preset}: {e}"));
