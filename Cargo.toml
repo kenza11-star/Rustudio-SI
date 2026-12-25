@@ -21,6 +21,11 @@ desktop = []
 web-editor = []
 
 [dependencies]
+# Concat's engine (AGPL-3.0-or-later, https://github.com/jub0t/Concat), for Motion X.
+concat-core = { git = "https://github.com/jub0t/Concat", rev = "9674a2281fe0b12f3f5439e8d5427332340eb3e0" }
+concat-effects = { git = "https://github.com/jub0t/Concat", rev = "9674a2281fe0b12f3f5439e8d5427332340eb3e0" }
+concat-render = { git = "https://github.com/jub0t/Concat", rev = "9674a2281fe0b12f3f5439e8d5427332340eb3e0" }
+concat-text = { git = "https://github.com/jub0t/Concat", rev = "9674a2281fe0b12f3f5439e8d5427332340eb3e0" }
 log = "0.4"
 rustudio-addons = { path = "crates/rustudio-addons" }
 rustudio-core = { path = "crates/rustudio-core" }
