@@ -9,6 +9,7 @@ pub mod anim;
 pub mod api;
 pub mod catalog;
 pub mod fx;
+pub mod gpu;
 pub mod media;
 pub mod persist;
 pub mod scene;
