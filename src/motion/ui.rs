@@ -12,7 +12,7 @@ use rustudio_engine::theme;
 use serde_json::{json, Value as J};
 
 use super::catalog::catalog;
-use super::{anim, api, view, Studio};
+use super::{anim, api, gpu, view, Studio};
 use crate::android_bridge;
 use crate::mcp::Link;
 
@@ -42,6 +42,10 @@ pub struct UiState {
     /// Values being dragged, committed as one undo step when the drag ends.
     drafts: HashMap<String, f64>,
     new_text: String,
+    /// The screen's GPU, for Concat's compositor.
+    pub device: Option<(concat_render::wgpu::Device, concat_render::wgpu::Queue)>,
+    compositor: Option<concat_render::WgpuCompositor>,
+    gpu_preview: bool,
 }
 
 impl UiState {
@@ -492,12 +496,32 @@ fn properties(st: &mut Studio, ui: &mut egui::Ui) {
     st.ui.drafts = drafts;
 }
 
+/// The frame from Concat's GPU compositor, when it is switched on and can draw every visible layer.
+fn gpu_frame(st: &mut Studio) -> Option<egui::ColorImage> {
+    if !st.ui.gpu_preview || !gpu::can_draw(&st.scene, st.ui.t_ms) {
+        return None;
+    }
+    let (device, queue) = st.ui.device.clone()?;
+    let k = 640.0 / st.scene.width().max(st.scene.height()) as f64;
+    let (w, h) = (((st.scene.width() as f64 * k) as u32).max(2), ((st.scene.height() as f64 * k) as u32).max(2));
+    let base = st.project_dir();
+    let compositor = st.ui.compositor.get_or_insert_with(|| concat_render::WgpuCompositor::with_device(device, queue));
+    let frame = gpu::render(compositor, &st.scene, st.ui.t_ms, w, h, &base)?;
+    let px = frame.pixels();
+    (px.len() == (w * h * 4) as usize).then(|| egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], px))
+}
+
 fn preview(st: &mut Studio, ui: &mut egui::Ui) {
+    if st.ui.device.is_some() && ui.checkbox(&mut st.ui.gpu_preview, "GPU preview (Concat, trial: images only)").changed() {
+        st.ui.preview = None;
+    }
     let ctx = ui.ctx().clone();
     let key = (st.version, st.ui.t_ms);
     if st.ui.preview.is_none() || st.ui.preview_key != key {
-        let img = view::layout(&st.scene, st.ui.t_ms, 640, &st.project_dir());
-        let color = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba);
+        let color = gpu_frame(st).unwrap_or_else(|| {
+            let img = view::layout(&st.scene, st.ui.t_ms, 640, &st.project_dir());
+            egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.rgba)
+        });
         match st.ui.preview.as_mut() {
             Some(t) => t.set(color, egui::TextureOptions::LINEAR),
             None => st.ui.preview = Some(ctx.load_texture("motion-preview", color, egui::TextureOptions::LINEAR)),

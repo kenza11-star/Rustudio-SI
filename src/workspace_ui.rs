@@ -89,6 +89,9 @@ impl Editor {
         if launcher {
             launcher_screen(ui, &link, notice.as_deref(), active, &mut act);
         } else if motion {
+            if self.motion.ui.device.is_none() {
+                self.motion.ui.device = self.game.render_state.as_ref().map(|r| (r.device.clone(), r.queue.clone()));
+            }
             let out = crate::motion::ui::show(&mut self.motion, ui, &link, notice.as_deref());
             if std::mem::take(&mut self.motion.ui.want_media_pick) {
                 self.pick_motion_media();

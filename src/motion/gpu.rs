@@ -1,5 +1,5 @@
 //! Motion X pictures drawn by Concat's GPU compositor (AGPL-3.0-or-later,
-//! https://github.com/jub0t/Concat). Image layers only; not yet used by the screen.
+//! https://github.com/jub0t/Concat). Image layers only; a trial switch on the screen.
 
 use std::sync::Arc;
 
@@ -9,6 +9,23 @@ use concat_render::{Compositor, FramePlan, PlannedLayer, WgpuCompositor};
 use super::anim::{transform_at, value_at};
 use super::scene::{Kind, Scene};
 use super::view;
+
+/// True when something is visible at `t_ms` and all of it is pictures.
+pub fn can_draw(scene: &Scene, t_ms: i64) -> bool {
+    let mut any = false;
+    for ci in scene.layer_indices() {
+        let layer = scene.layer(ci);
+        let (a, b) = scene.layer_span(ci);
+        if t_ms < a || t_ms > b || layer.get("hidden") == Some("true") || layer.name == "audio" {
+            continue;
+        }
+        if layer.get("fillImage").is_none() {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
 
 /// The frame at `t_ms`, `w` x `h`, composited on the GPU. None when a plan cannot be made.
 pub fn render(gpu: &mut WgpuCompositor, scene: &Scene, t_ms: i64, w: u32, h: u32, base: &std::path::Path) -> Option<Frame> {
