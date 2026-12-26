@@ -10,6 +10,8 @@
 pub mod access;
 pub mod api;
 pub mod b64;
+#[cfg(test)]
+mod bench;
 pub mod blend;
 pub mod brush;
 pub mod color;
