@@ -23,6 +23,7 @@ pub mod persist;
 pub mod raster;
 pub mod reference;
 pub mod select;
+pub mod tiles;
 pub mod transform;
 pub mod ui;
 pub mod viewfx;
