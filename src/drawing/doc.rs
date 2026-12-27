@@ -4,6 +4,7 @@
 //! it respects locks and the selection and lands in the history) or through
 //! the structural methods below.
 
+use super::tiles::Tiles;
 use super::blend::{blend_over, Blend};
 use super::color::Rgba;
 
@@ -246,11 +247,29 @@ pub struct CanvasState {
     pub selection: Option<Selection>,
 }
 
+/// A layer kept by the history, its pixels in sparse tiles.
+struct Stash {
+    bare: Layer,
+    px: Tiles,
+}
+
+impl Stash {
+    fn new(mut layer: Layer, w: usize, h: usize) -> Stash {
+        let px = Tiles::from_dense(&std::mem::take(&mut layer.px), w, h);
+        Stash { bare: layer, px }
+    }
+    fn restore(&self) -> Layer {
+        let mut l = self.bare.clone();
+        l.px = self.px.to_dense();
+        l
+    }
+}
+
 enum Entry {
     Pixels { layer: u32, rect: IRect, before: Vec<u8>, after: Vec<u8> },
     Props { layer: u32, before: LayerProps, after: LayerProps },
-    Insert { index: usize, layer: Layer },
-    Remove { index: usize, layer: Layer },
+    Insert { index: usize, layer: Stash },
+    Remove { index: usize, layer: Stash },
     Move { from: usize, to: usize },
     Canvas { before: Box<CanvasState>, after: Box<CanvasState> },
     Selection { before: Option<Selection>, after: Option<Selection> },
@@ -261,7 +280,7 @@ impl Entry {
     fn bytes(&self) -> usize {
         match self {
             Entry::Pixels { before, after, .. } => before.len() + after.len(),
-            Entry::Insert { layer, .. } | Entry::Remove { layer, .. } => layer.px.len(),
+            Entry::Insert { layer, .. } | Entry::Remove { layer, .. } => layer.px.memory_bytes(),
             Entry::Canvas { before, after } => {
                 let n = |s: &CanvasState| s.layers.iter().map(|l| l.px.len()).sum::<usize>() + s.selection.as_ref().map_or(0, |m| m.mask.len());
                 n(before) + n(after)
@@ -490,14 +509,14 @@ impl Drawing {
                         self.layers.remove(*index);
                     }
                 } else {
-                    self.layers.insert((*index).min(self.layers.len()), layer.clone());
+                    self.layers.insert((*index).min(self.layers.len()), layer.restore());
                 }
                 self.active = self.active.min(self.layers.len().saturating_sub(1));
                 self.bump_all();
             }
             Entry::Remove { index, layer } => {
                 if undo {
-                    self.layers.insert((*index).min(self.layers.len()), layer.clone());
+                    self.layers.insert((*index).min(self.layers.len()), layer.restore());
                 } else if *index < self.layers.len() {
                     self.layers.remove(*index);
                 }
@@ -597,7 +616,7 @@ impl Drawing {
         let index = at.map(|a| a.min(self.layers.len())).unwrap_or(self.active + 1).min(self.layers.len());
         let layer = Layer::new(id, &name, self.w, self.h);
         self.layers.insert(index, layer.clone());
-        self.record(Entry::Insert { index, layer });
+        self.record(Entry::Insert { index: index, layer: Stash::new(layer, self.w, self.h) });
         self.active = index;
         self.bump_all();
         Ok(index)
@@ -633,7 +652,7 @@ impl Drawing {
             return Err("No such layer.".into());
         }
         let layer = self.layers.remove(index);
-        self.record(Entry::Remove { index, layer });
+        self.record(Entry::Remove { index: index, layer: Stash::new(layer, self.w, self.h) });
         self.active = self.active.min(self.layers.len() - 1);
         self.bump_all();
         Ok(())
@@ -651,7 +670,7 @@ impl Drawing {
         l.name = format!("{} copy", l.name);
         let at = index + 1;
         self.layers.insert(at, l.clone());
-        self.record(Entry::Insert { index: at, layer: l });
+        self.record(Entry::Insert { index: at, layer: Stash::new(l, self.w, self.h) });
         self.active = at;
         self.bump_all();
         Ok(at)
@@ -738,7 +757,7 @@ impl Drawing {
         let rect = IRect::new(0, 0, w as i32, h as i32);
         self.commit_patch(index - 1, rect, &base_before);
         let removed = self.layers.remove(index);
-        self.record(Entry::Remove { index, layer: removed });
+        self.record(Entry::Remove { index: index, layer: Stash::new(removed, self.w, self.h) });
         self.end_group();
         let _ = base_id;
         self.active = index - 1;
