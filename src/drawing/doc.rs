@@ -822,13 +822,53 @@ impl Drawing {
             }
             _ => [0.0; 4],
         };
+        let row = rect.width() * 4;
+        let rows = rect.height();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+            if threads > 1 && rows >= 128 && rect.width() * rows >= 256 * 256 {
+                let step = rows.div_ceil(threads);
+                std::thread::scope(|sc| {
+                    for (n, chunk) in out[..row * rows].chunks_mut(row * step).enumerate() {
+                        let y0 = rect.y0 + (n * step) as i32;
+                        let band = IRect::new(rect.x0, y0, rect.x1, (y0 + step as i32).min(rect.y1));
+                        sc.spawn(move || self.composite_tiles(band, chunk, opts, paper));
+                    }
+                });
+                return;
+            }
+        }
+        self.composite_tiles(rect, out, opts, paper);
+    }
+
+    /// Composites `rect` tile by tile, leaving out layers that are empty in a tile.
+    fn composite_tiles(&self, rect: IRect, out: &mut [u8], opts: &CompositeOpts, paper: [f32; 4]) {
+        // A clipped layer takes its alpha from the layer below, empty or not, so then keep them all.
+        let skip = !self.layers.iter().any(|l| l.clip);
         let rw = rect.width();
-        for y in rect.y0..rect.y1 {
-            for x in rect.x0..rect.x1 {
-                let i = (y as usize * self.w + x as usize) * 4;
+        let tile = super::tiles::TILE as i32;
+        let mut ty = rect.y0;
+        while ty < rect.y1 {
+            let ty1 = ((ty / tile + 1) * tile).min(rect.y1);
+            let mut tx = rect.x0;
+            while tx < rect.x1 {
+                let tx1 = ((tx / tile + 1) * tile).min(rect.x1);
+                let used: Vec<usize> = (0..self.layers.len())
+                    .filter(|&li| {
+                        !skip || (ty..ty1).any(|y| {
+                            let s = (y as usize * self.w + tx as usize) * 4;
+                            self.layers[li].px[s..s + (tx1 - tx) as usize * 4].iter().skip(3).step_by(4).any(|a| *a != 0)
+                        })
+                    })
+                    .collect();
+                for y in ty..ty1 {
+                    for x in tx..tx1 {
+                        let i = (y as usize * self.w + x as usize) * 4;
                 let mut acc = paper;
                 let mut base_a = 0.0f32;
-                for (li, l) in self.layers.iter().enumerate() {
+                for &li in &used {
+                    let l = &self.layers[li];
                     if let Some(only) = opts.only_layer {
                         if only != li {
                             continue;
@@ -861,7 +901,11 @@ impl Drawing {
                 for c in 0..4 {
                     out[o + c] = (acc[c] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
                 }
+                    }
+                }
+                tx = tx1;
             }
+            ty = ty1;
         }
     }
 
