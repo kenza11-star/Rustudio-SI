@@ -63,6 +63,21 @@ fn box_blur_axis(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, hor
     let (len, lines) = if horizontal { (w, h) } else { (h, w) };
     let r = r.min(len.saturating_sub(1)).max(0);
     let win = (2 * r + 1) as f32;
+    if !horizontal && h > 0 {
+        // Same sums as the loop below, walked row by row so memory is read in order.
+        let n = w * 4;
+        let row = |k: usize| &src[k * n..(k + 1) * n];
+        let mut sum: Vec<f32> = row(0).iter().map(|v| v * r as f32).collect();
+        for k in 0..=r {
+            sum.iter_mut().zip(row(k)).for_each(|(s, v)| *s += v);
+        }
+        for k in 0..h {
+            dst[k * n..(k + 1) * n].iter_mut().zip(&sum).for_each(|(d, s)| *d = s / win);
+            let (add, sub) = (row((k + r + 1).min(h - 1)), row(k.saturating_sub(r)));
+            sum.iter_mut().zip(add.iter().zip(sub)).for_each(|(s, (a, b))| *s += a - b);
+        }
+        return;
+    }
     let idx = |line: usize, k: usize, c: usize| -> usize {
         if horizontal {
             (line * w + k) * 4 + c
