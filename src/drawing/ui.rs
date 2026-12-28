@@ -143,6 +143,7 @@ pub struct UiState {
     hex: String,
     pressure: f32,
     opacity_drag: bool,
+    brush_name: String,
     /// File > Load reference was pressed; the editor opens the file dialog.
     pub want_reference_pick: bool,
     /// Show the reference over the canvas (on screen only; never part of the drawing).
@@ -180,6 +181,7 @@ impl Default for UiState {
             hex: String::new(),
             pressure: 1.0,
             opacity_drag: false,
+            brush_name: String::new(),
             want_reference_pick: false,
             ref_overlay: false,
             ref_opacity: 0.5,
@@ -751,6 +753,31 @@ fn brush_panel(st: &mut Studio, ui: &mut egui::Ui) {
                 st.ui.slots[kind_slot(st.brush.kind)] = Some(st.brush.clone());
                 st.brush = b.clone();
                 st.ui.tool = tool_for(b.kind);
+            }
+        }
+    });
+    if !st.custom.is_empty() {
+        ui.label(egui::RichText::new("My brushes").small().color(theme::text_dim()));
+        for b in st.custom.clone() {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(st.brush.name == b.name, &b.name).clicked() {
+                    cancel_stroke(st);
+                    st.ui.tool = tool_for(b.kind);
+                    st.brush = b.clone();
+                }
+                if ui.small_button("x").on_hover_text("Delete this saved brush").clicked() {
+                    run(st, "draw_brush", json!({"action": "delete", "name": b.name}));
+                }
+            });
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut st.ui.brush_name).hint_text("Brush name").desired_width(110.0));
+        if ui.button("Save brush").clicked() {
+            let name = st.ui.brush_name.trim().to_string();
+            if run(st, "draw_brush", json!({"action": "save", "name": name})).is_some() {
+                st.brush.name = name;
+                st.ui.brush_name.clear();
             }
         }
     });
