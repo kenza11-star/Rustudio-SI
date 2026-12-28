@@ -102,6 +102,17 @@ impl Studio {
         if let Some(c) = meta["color2"].as_str().and_then(Rgba::from_hex) {
             self.color2 = c;
         }
+        for saved in meta["brushes"].as_array().into_iter().flatten().take(32) {
+            let mut b = self.brush.clone();
+            let mut settings = saved.clone();
+            settings.as_object_mut().map(|o| o.remove("preset"));
+            if super::api::apply_brush(&mut b, &settings).is_ok() {
+                if let Some(n) = saved["name"].as_str() {
+                    b.name = n.to_string();
+                    self.custom.push(b);
+                }
+            }
+        }
         if let Some(p) = meta["palette"].as_array() {
             let v: Vec<Rgba> = p.iter().filter_map(|c| c.as_str().and_then(Rgba::from_hex)).take(64).collect();
             if !v.is_empty() {
@@ -217,6 +228,7 @@ impl Studio {
             "color": self.color.to_hex(),
             "color2": self.color2.to_hex(),
             "palette": self.palette.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
+            "brushes": self.custom.iter().map(super::api::brush_json).collect::<Vec<_>>(),
             "file": self.file,
             "reference": self.reference.as_ref().map(|r| json!({"name": r.name, "source": r.source, "original": [r.original.0, r.original.1]})),
         });
@@ -318,6 +330,8 @@ mod tests {
         run(&mut s, "draw_layer", json!({"action": "add", "name": "Top"}));
         run(&mut s, "draw_fill", json!({"mode": "all", "color": "#336699"}));
         run(&mut s, "draw_color", json!({"color": "#aa5500", "secondary": "#00aa55"}));
+        run(&mut s, "draw_brush", json!({"preset": "Charcoal", "size": 31}));
+        run(&mut s, "draw_brush", json!({"action": "save", "name": "Mine"}));
         s.autosave_tick(1.0);
         s.autosave_tick(2.0);
         assert!(!d.join("autosave/current.rsd").exists(), "nothing is written while the picture is still changing");
@@ -332,6 +346,7 @@ mod tests {
         assert_eq!((back.doc.w, back.doc.h, back.doc.layers.len()), (48, 32, 2));
         assert_eq!(back.doc.layers[1].px, s.doc.layers[1].px, "every pixel is back");
         assert_eq!(back.color.to_hex(), "#aa5500");
+        assert_eq!(back.custom, s.custom, "saved brushes come back exactly");
         assert_eq!(back.color2.to_hex(), "#00aa55");
         assert_eq!(back.autosave_status()["saved"], true, "what was just restored is not saved again");
         let _ = std::fs::remove_dir_all(&d);

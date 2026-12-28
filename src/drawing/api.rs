@@ -241,7 +241,7 @@ fn set_field(b: &mut Brush, k: &str, v: f32) -> bool {
     true
 }
 
-fn apply_brush(b: &mut Brush, a: &J) -> R<()> {
+pub(super) fn apply_brush(b: &mut Brush, a: &J) -> R<()> {
     if let Some(p) = string(a, "preset") {
         *b = brush::find_preset(p).ok_or_else(|| {
             let names: Vec<String> = brush::presets().into_iter().map(|p| p.name).collect();
@@ -278,7 +278,7 @@ fn apply_brush(b: &mut Brush, a: &J) -> R<()> {
     Ok(())
 }
 
-fn brush_json(b: &Brush) -> J {
+pub(super) fn brush_json(b: &Brush) -> J {
     json!({
         "name": b.name, "kind": b.kind.name(), "tip": b.tip.name(),
         "size": b.size, "opacity": b.opacity, "flow": b.flow, "hardness": b.hardness, "spacing": b.spacing,
@@ -948,16 +948,49 @@ fn apply_layer_props(st: &mut Studio, i: usize, a: &J) -> R<()> {
 fn brush_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let action = string(a, "action").unwrap_or("set");
     match action {
-        "list" => Ok(text(json!({"presets": brush::presets().iter().map(brush_json).collect::<Vec<_>>()}))),
+        "list" => Ok(text(json!({"presets": brush::presets().iter().map(brush_json).collect::<Vec<_>>(), "saved": st.custom.iter().map(brush_json).collect::<Vec<_>>()}))),
+        "save" => {
+            let name: String = string(a, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or("\"name\" is required.")?.chars().take(40).collect();
+            if brush::find_preset(&name).is_some() {
+                return Err(format!("\"{name}\" is a built-in preset; choose another name."));
+            }
+            st.custom.retain(|b| !b.name.eq_ignore_ascii_case(&name));
+            if st.custom.len() >= 32 {
+                return Err("32 saved brushes is the limit; delete one first.".into());
+            }
+            st.custom.push(Brush { name, ..st.brush.clone() });
+            // Makes the autosave rewrite its settings file.
+            st.ref_epoch += 1;
+            Ok(text(json!({"ok": true, "saved": st.custom.iter().map(|b| b.name.as_str()).collect::<Vec<_>>()})))
+        }
+        "delete" => {
+            let name = string(a, "name").ok_or("\"name\" is required.")?;
+            let before = st.custom.len();
+            st.custom.retain(|b| !b.name.eq_ignore_ascii_case(name));
+            if st.custom.len() == before {
+                return Err(format!("No saved brush \"{name}\"."));
+            }
+            st.ref_epoch += 1;
+            Ok(text(json!({"ok": true})))
+        }
         "set" | "get" => {
             if action == "set" {
                 let mut b = st.brush.clone();
-                apply_brush(&mut b, a)?;
+                let saved = string(a, "preset").and_then(|p| st.custom.iter().find(|c| c.name.eq_ignore_ascii_case(p)));
+                match saved {
+                    Some(c) => {
+                        b = c.clone();
+                        let mut rest = a.clone();
+                        rest.as_object_mut().map(|o| o.remove("preset"));
+                        apply_brush(&mut b, &rest)?;
+                    }
+                    None => apply_brush(&mut b, a)?,
+                }
                 st.brush = b;
             }
             Ok(text(json!({"ok": true, "brush": brush_json(&st.brush)})))
         }
-        other => Err(format!("Unknown brush action \"{other}\". Use set, get or list.")),
+        other => Err(format!("Unknown brush action \"{other}\". Use set, get, list, save or delete.")),
     }
 }
 
@@ -1640,6 +1673,20 @@ mod tests {
         let o = run(&mut s, "draw_canvas", json!({"action": "open", "path": p.to_str().unwrap()}));
         assert_eq!(o["canvas"]["width"], 20);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_brush_is_listed_reused_and_deleted() {
+        let mut s = st();
+        run(&mut s, "draw_brush", json!({"preset": "Pencil", "size": 23}));
+        run(&mut s, "draw_brush", json!({"action": "save", "name": "Sketch"}));
+        assert!(fails(&mut s, "draw_brush", json!({"action": "save", "name": "pencil"})).contains("built-in"));
+        run(&mut s, "draw_brush", json!({"preset": "Airbrush"}));
+        let v = run(&mut s, "draw_brush", json!({"preset": "sketch"}));
+        assert_eq!(v["brush"]["size"], 23.0);
+        assert_eq!(run(&mut s, "draw_brush", json!({"action": "list"}))["saved"].as_array().unwrap().len(), 1);
+        run(&mut s, "draw_brush", json!({"action": "delete", "name": "Sketch"}));
+        assert!(fails(&mut s, "draw_brush", json!({"preset": "Sketch"})).contains("Presets:"));
     }
 
     #[test]

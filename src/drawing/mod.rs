@@ -50,6 +50,8 @@ pub struct Studio {
     pub color: Rgba,
     pub color2: Rgba,
     pub palette: Vec<Rgba>,
+    /// Brushes the person or an agent saved by name.
+    pub custom: Vec<brush::Brush>,
     pub clipboard: Option<Clip>,
     /// Where the picture was last saved or opened from.
     pub file: Option<String>,
@@ -74,6 +76,7 @@ impl Default for Studio {
             color: Rgba::BLACK,
             color2: Rgba::WHITE,
             palette: default_palette(),
+            custom: Vec::new(),
             clipboard: None,
             file: None,
             ui: ui::UiState::default(),
