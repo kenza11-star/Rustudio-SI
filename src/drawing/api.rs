@@ -753,6 +753,19 @@ fn bytes_arg(st: &Studio, a: &J) -> R<Option<Loaded>> {
     Ok(None)
 }
 
+/// Android: also copies a saved file to Download/rustudio/project, where the gallery and
+/// file manager see it (an app may create its own files there without a permission).
+fn publish(path: &str) -> Option<String> {
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    let dir = std::path::Path::new("/storage/emulated/0/Download/rustudio/project");
+    std::fs::create_dir_all(dir).ok()?;
+    let to = dir.join(std::path::Path::new(path).file_name()?);
+    std::fs::copy(path, &to).ok()?;
+    Some(to.to_string_lossy().into_owned())
+}
+
 fn anchor_arg(a: &J) -> (f32, f32) {
     match a.get("anchor") {
         Some(J::String(s)) => match s.as_str() {
@@ -808,7 +821,7 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
             if fmt == Format::Rsd {
                 st.file = Some(target.clone());
             }
-            Ok(text(json!({"ok": true, "path": target, "format": fmt.extension(), "bytes": bytes})))
+            Ok(text(json!({"ok": true, "path": target, "format": fmt.extension(), "bytes": bytes, "shared_path": publish(&target)})))
         }
         "resize" => {
             let (w, h) = (int(a, "width").unwrap_or(st.doc.w as i64).max(0) as usize, int(a, "height").unwrap_or(st.doc.h as i64).max(0) as usize);

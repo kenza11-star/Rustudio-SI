@@ -144,6 +144,7 @@ pub struct UiState {
     pressure: f32,
     opacity_drag: bool,
     brush_name: String,
+    delete_armed: Option<std::path::PathBuf>,
     /// File > Load reference was pressed; the editor opens the file dialog.
     pub want_reference_pick: bool,
     /// Show the reference over the canvas (on screen only; never part of the drawing).
@@ -182,6 +183,7 @@ impl Default for UiState {
             pressure: 1.0,
             opacity_drag: false,
             brush_name: String::new(),
+            delete_armed: None,
             want_reference_pick: false,
             ref_overlay: false,
             ref_opacity: 0.5,
@@ -441,14 +443,14 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
             None => json!({"action": "save", "format": "rsd"}),
         };
         if let Some(v) = run(st, "draw_canvas", args) {
-            st.ui.say(format!("Saved {}", v["path"].as_str().unwrap_or("")));
+            st.ui.say(format!("Saved {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
         }
         ui.close();
     }
     for (label, fmt) in [("Export PNG", "png"), ("Export JPG", "jpg")] {
         if ui.button(label).clicked() {
             if let Some(v) = run(st, "draw_canvas", json!({"action": "save", "format": fmt})) {
-                st.ui.say(format!("Exported {}", v["path"].as_str().unwrap_or("")));
+                st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
             }
             ui.close();
         }
@@ -459,11 +461,26 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("Open").small().color(theme::text_dim()));
         for f in files {
             let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
-            if ui.button(name).clicked() {
-                cancel_stroke(st);
-                run(st, "draw_canvas", json!({"action": "open", "path": f.to_string_lossy()}));
-                ui.close();
-            }
+            ui.horizontal(|ui| {
+                if ui.button(&name).clicked() {
+                    cancel_stroke(st);
+                    run(st, "draw_canvas", json!({"action": "open", "path": f.to_string_lossy()}));
+                    ui.close();
+                }
+                // Two taps: the first arms, the second deletes.
+                let armed = st.ui.delete_armed.as_ref() == Some(&f);
+                if ui.small_button(if armed { "Delete?" } else { "x" }).clicked() {
+                    if armed {
+                        match std::fs::remove_file(&f) {
+                            Ok(()) => st.ui.say(format!("Deleted {name}")),
+                            Err(e) => st.ui.say(format!("{name}: {e}")),
+                        }
+                        st.ui.delete_armed = None;
+                    } else {
+                        st.ui.delete_armed = Some(f.clone());
+                    }
+                }
+            });
         }
     }
     ui.separator();
