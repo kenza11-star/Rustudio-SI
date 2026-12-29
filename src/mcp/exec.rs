@@ -141,6 +141,8 @@ impl Editor {
             #[cfg(not(target_arch = "wasm32"))]
             "file_sync_detach" => self.file_sync_mcp_detach(a).map(|j| ToolResult::json(&j).into()),
             // Drawing Studio: the draw_* tools run on the editor's Studio (src/drawing/api.rs).
+            // Agents paint with brushes; geometric shapes only when the person asked for them.
+            "draw_shape" if a["person_asked_for_shapes"] != true => Err("Geometric shapes are off for drawing. Paint with draw_stroke (sketch, lineart, color, shading). Only if the person explicitly asked for a geometric shape or diagram, pass person_asked_for_shapes: true.".into()),
             t if t.starts_with("draw_") => crate::drawing::api::call(&mut self.drawing, t, a).map(|content| ToolResult { content, is_error: false }.into()),
             // Motion X: the motion_* tools run on the editor's Motion Studio (src/motion/api.rs).
             t if t.starts_with("motion_") => crate::motion::api::call(&mut self.motion, t, a).map(|content| ToolResult { content, is_error: false }.into()),

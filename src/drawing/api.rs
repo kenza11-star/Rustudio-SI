@@ -766,6 +766,19 @@ fn publish(path: &str) -> Option<String> {
     Some(to.to_string_lossy().into_owned())
 }
 
+/// `apply_brush`, where `preset` may also name one of the person's saved brushes.
+fn apply_with_saved(b: &mut Brush, saved: &[Brush], a: &J) -> R<()> {
+    match string(a, "preset").and_then(|p| saved.iter().find(|c| c.name.eq_ignore_ascii_case(p))) {
+        Some(c) => {
+            *b = c.clone();
+            let mut rest = a.clone();
+            rest.as_object_mut().map(|o| o.remove("preset"));
+            apply_brush(b, &rest)
+        }
+        None => apply_brush(b, a),
+    }
+}
+
 fn anchor_arg(a: &J) -> (f32, f32) {
     match a.get("anchor") {
         Some(J::String(s)) => match s.as_str() {
@@ -1100,9 +1113,9 @@ fn stroke(st: &mut Studio, a: &J) -> R<Vec<J>> {
         }
         let mut b = st.brush.clone();
         if let Some(extra) = s.get("brush") {
-            apply_brush(&mut b, extra).map_err(|e| format!("stroke {n}: {e}"))?;
+            apply_with_saved(&mut b, &st.custom, extra).map_err(|e| format!("stroke {n}: {e}"))?;
         }
-        apply_brush(&mut b, s).map_err(|e| format!("stroke {n}: {e}"))?;
+        apply_with_saved(&mut b, &st.custom, s).map_err(|e| format!("stroke {n}: {e}"))?;
         let c = color_arg(s, "color").map_err(|e| format!("stroke {n}: {e}"))?.unwrap_or(st.color);
         let smooth = boolean(s, "smooth").or_else(|| boolean(a, "smooth")).unwrap_or(true);
         let r = brush::render_stroke(&mut st.doc, &b, c, &pts, smooth, false).map_err(|e| format!("stroke {n}: {e}"))?;
@@ -1204,9 +1217,9 @@ fn shape(st: &mut Studio, a: &J) -> R<Vec<J>> {
         if stroke_on {
             let mut b = st.brush.clone();
             if let Some(extra) = s.get("brush") {
-                apply_brush(&mut b, extra).map_err(wrap)?;
+                apply_with_saved(&mut b, &st.custom, extra).map_err(wrap)?;
             }
-            apply_brush(&mut b, s).map_err(wrap)?;
+            apply_with_saved(&mut b, &st.custom, s).map_err(wrap)?;
             let c = color_arg(s, "color").map_err(wrap)?.unwrap_or(st.color);
             let mut pts: Vec<SPoint> = o.pts.iter().map(|(x, y)| SPoint::new(*x, *y, 1.0)).collect();
             if o.closed {
@@ -1700,6 +1713,8 @@ mod tests {
         assert_eq!(run(&mut s, "draw_brush", json!({"action": "list"}))["saved"].as_array().unwrap().len(), 1);
         run(&mut s, "draw_brush", json!({"action": "delete", "name": "Sketch"}));
         assert!(fails(&mut s, "draw_brush", json!({"preset": "Sketch"})).contains("Presets:"));
+        run(&mut s, "draw_brush", json!({"action": "save", "name": "Mine"}));
+        run(&mut s, "draw_stroke", json!({"strokes": [{"points": [[5, 5], [40, 40]], "preset": "mine"}]}));
     }
 
     #[test]

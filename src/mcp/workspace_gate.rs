@@ -350,7 +350,7 @@ mod tests {
             ("draw_brush", json!({"preset": "G-Pen", "size": 6})),
             ("draw_color", json!({"action": "pick", "x": 5, "y": 5, "source": "reference"})),
             ("draw_fill", json!({"mode": "all", "color": "#1428be"})),
-            ("draw_shape", json!({"shapes": [{"type": "rect", "x": 100, "y": 50, "width": 200, "height": 200, "fill": "#c81414", "stroke": false}]})),
+            ("draw_shape", json!({"person_asked_for_shapes": true, "shapes": [{"type": "rect", "x": 100, "y": 50, "width": 200, "height": 200, "fill": "#c81414", "stroke": false}]})),
             ("draw_stroke", json!({"strokes": [{"points": [[20, 20], [380, 20]], "color": "#ffffff"}]})),
             ("draw_select", json!({"action": "rect", "x": 0, "y": 0, "width": 100, "height": 100})),
             ("draw_filter", json!({"filter": "invert"})),

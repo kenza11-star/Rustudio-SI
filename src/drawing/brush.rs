@@ -180,7 +180,14 @@ pub fn presets() -> Vec<Brush> {
     add(Brush { name: "Marker".into(), size: 22.0, tip: Tip::Square, opacity: 0.65, hardness: 1.0, roundness: 0.55, angle: 35.0, spacing: 0.06, ..d() });
     add(Brush { name: "Highlighter".into(), size: 30.0, tip: Tip::Square, opacity: 0.4, roundness: 0.35, angle: 0.0, spacing: 0.05, ..d() });
     add(Brush { name: "Calligraphy".into(), size: 16.0, tip: Tip::Square, roundness: 0.2, angle: 45.0, pressure_size: 0.2, spacing: 0.05, ..d() });
+    add(Brush { name: "Manga Pen".into(), size: 7.0, pressure_size: 0.95, min_size: 0.05, taper_start: 0.25, taper_end: 0.55, stabilization: 0.25, spacing: 0.06, ..d() });
+    add(Brush { name: "Ink Brush".into(), size: 18.0, pressure_size: 0.95, min_size: 0.08, taper_start: 0.2, taper_end: 0.6, hardness: 0.95, spacing: 0.05, ..d() });
+    add(Brush { name: "Hair Strand".into(), size: 5.0, pressure_size: 0.9, min_size: 0.02, taper_start: 0.3, taper_end: 0.7, opacity: 0.9, spacing: 0.05, ..d() });
     // Pencils and dry media
+    add(Brush { name: "Sketch 2B".into(), size: 6.0, hardness: 0.7, opacity: 0.65, pressure_opacity: 0.8, pressure_size: 0.4, grain: 0.45, grain_scale: 1.5, taper_start: 0.1, taper_end: 0.2, spacing: 0.09, ..d() });
+    // Shading and blending
+    add(Brush { name: "Soft Shade".into(), size: 70.0, hardness: 0.0, opacity: 0.6, flow: 0.1, pressure_opacity: 0.7, spacing: 0.06, ..d() });
+    add(Brush { name: "Skin Blender".into(), size: 44.0, hardness: 0.15, opacity: 0.7, flow: 0.25, mix: 0.65, spacing: 0.08, ..d() });
     add(Brush { name: "Pencil".into(), size: 5.0, hardness: 0.85, opacity: 0.9, pressure_opacity: 0.7, pressure_size: 0.2, grain: 0.55, grain_scale: 1.6, spacing: 0.1, ..d() });
     add(Brush { name: "Mechanical Pencil".into(), size: 3.0, hardness: 0.95, opacity: 0.85, pressure_opacity: 0.5, grain: 0.25, grain_scale: 1.4, spacing: 0.1, ..d() });
     add(Brush { name: "Charcoal".into(), size: 28.0, hardness: 0.5, opacity: 0.85, flow: 0.7, pressure_opacity: 0.6, pressure_size: 0.3, grain: 0.85, grain_scale: 2.4, spacing: 0.12, ..d() });
