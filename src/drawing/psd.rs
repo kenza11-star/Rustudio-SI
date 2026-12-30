@@ -464,7 +464,7 @@ mod tests {
 
     fn sample() -> Vec<PsdLayer> {
         let a = layer("Base", |i| if i % 40 < 20 { [(i % 251) as u8, 9, 9, 255] } else { [0; 4] });
-        let mut b = layer("Bayangan ✦", |i| if i / 40 > 10 { [1, 2, 3, 128] } else { [0; 4] });
+        let mut b = layer("Bayangan é", |i| if i / 40 > 10 { [1, 2, 3, 128] } else { [0; 4] });
         (b.visible, b.opacity, b.blend, b.clip, b.alpha_lock) = (false, 0.4, "multiply", true, true);
         let c = layer("Kosong", |_| [0; 4]);
         vec![a, b, c]
