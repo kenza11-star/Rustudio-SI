@@ -211,9 +211,43 @@ pub fn load_from_path(path: &str) -> Result<Drawing, String> {
 }
 
 pub fn load_from_bytes(bytes: &[u8], hint: Option<Format>) -> Result<Drawing, String> {
+    load_with_notes(bytes, hint).map(|(d, _)| d)
+}
+
+/// An ibisPaint artwork as a drawing, with what could not be carried over.
+fn from_ipv(bytes: &[u8]) -> Result<(Drawing, Vec<String>), String> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("The .ipv file is too large.".into());
+    }
+    let file = super::ipv::parse(bytes, &decode_image)?;
+    check_size(file.w, file.h)?;
+    if file.layers.len() > MAX_LAYERS {
+        return Err(format!("The .ipv file has {} layers; the limit is {MAX_LAYERS}.", file.layers.len()));
+    }
+    let mut d = Drawing::new(file.w, file.h, file.paper_visible.then_some(Rgba::WHITE))?;
+    d.layers.clear();
+    for layer in file.layers {
+        let id = d.alloc_id();
+        let mut l = Layer::new(id, &layer.name, 0, 0);
+        l.px = layer.px;
+        straight_to_premul(&mut l.px);
+        l.visible = layer.visible;
+        l.opacity = layer.opacity;
+        d.layers.push(l);
+    }
+    d.active = d.layers.len() - 1;
+    d.bump(super::doc::IRect::new(0, 0, file.w as i32, file.h as i32));
+    Ok((d, file.notes))
+}
+
+/// `load_from_bytes`, also returning import warnings (only .ipv has any).
+pub fn load_with_notes(bytes: &[u8], hint: Option<Format>) -> Result<(Drawing, Vec<String>), String> {
+    if super::ipv::looks_like_ipv(bytes) {
+        return from_ipv(bytes);
+    }
     if hint == Some(Format::Rsd) || bytes.first() == Some(&b'{') {
         let text = std::str::from_utf8(bytes).map_err(|_| "The project file is not text.")?;
-        return from_rsd(text);
+        return from_rsd(text).map(|d| (d, Vec::new()));
     }
     let (w, h, mut px) = decode_image(bytes)?;
     check_size(w, h)?;
@@ -221,7 +255,7 @@ pub fn load_from_bytes(bytes: &[u8], hint: Option<Format>) -> Result<Drawing, St
     let mut d = Drawing::new(w, h, Some(Rgba::WHITE))?;
     d.layers[0].px = px;
     d.layers[0].name = "Image".into();
-    Ok(d)
+    Ok((d, Vec::new()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

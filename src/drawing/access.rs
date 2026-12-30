@@ -6,13 +6,13 @@
 //! `RUSTUDIO_DRAW_ROOTS` environment variable (desktop development; the
 //! platform path separator splits the list). A relative path means "inside the
 //! drawings folder". Paths with `..`, NUL bytes, links that lead out of a root,
-//! and files that are not .png, .jpg, .jpeg or .rsd are refused, and reads are
+//! and files that are not .png, .jpg, .jpeg, .rsd or .ipv (.ipv is read only) are refused, and reads are
 //! size-checked before the file is loaded.
 
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
-const EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "rsd"];
+const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "rsd", "ipv"];
 
 fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())

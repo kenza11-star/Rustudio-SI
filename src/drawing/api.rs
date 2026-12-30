@@ -810,13 +810,13 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
             Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "note": "A new drawing; the previous one and its undo history are gone."})))
         }
         "open" => {
-            let (bytes, hint, resolved) = bytes_arg(st, a)?.ok_or("Give \"path\" (a .rsd, .png or .jpg file in the drawings folder) or \"data\" (base64).")?;
-            let d = io::load_from_bytes(&bytes, hint)?;
+            let (bytes, hint, resolved) = bytes_arg(st, a)?.ok_or("Give \"path\" (a .rsd, .png, .jpg or .ipv file in the drawings folder) or \"data\" (base64).")?;
+            let (d, notes) = io::load_with_notes(&bytes, hint)?;
             drop(bytes);
             let (w, h, n) = (d.w, d.h, d.layers.len());
             st.replace_doc(d);
             st.file = resolved;
-            Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "layers": n})))
+            Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "layers": n, "import_notes": notes})))
         }
         "save" => {
             let path = match string(a, "path") {
@@ -829,6 +829,9 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
             };
             let fmt = string(a, "format").map(|f| Format::from_name(f).ok_or("format is png, jpg or rsd.")).transpose()?;
             let only = layer_ref(st, a)?;
+            if path.to_ascii_lowercase().ends_with(".ipv") {
+                return Err("Saving .ipv is not supported (import only). Save as .rsd, .png or .jpg.".into());
+            }
             let target = access::resolve_write(&path, &Studio::default_dir(), &st.grants)?.to_string_lossy().into_owned();
             let (fmt, bytes) = io::save_to_path(&st.doc, &target, fmt, &CompositeOpts { paper: boolean(a, "paper") != Some(false), only_layer: only })?;
             if fmt == Format::Rsd {
@@ -1921,5 +1924,11 @@ mod tests {
                 assert_eq!(&g[0..3], &w[0..3], "target {target}");
             }
         }
+    }
+
+    #[test]
+    fn ipv_cannot_be_saved() {
+        let mut s = Studio::default();
+        assert!(fails(&mut s, "draw_canvas", json!({"action": "save", "path": "art.ipv"})).contains("import only"));
     }
 }

@@ -19,6 +19,7 @@ pub mod doc;
 pub mod fill;
 pub mod filters;
 pub mod io;
+pub mod ipv;
 pub mod persist;
 pub mod raster;
 pub mod reference;

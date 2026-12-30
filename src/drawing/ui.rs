@@ -413,7 +413,7 @@ fn recent_files() -> Vec<std::path::PathBuf> {
     let mut v: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(Studio::default_dir())
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .filter(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "rsd" | "png" | "jpg" | "jpeg")).unwrap_or(false))
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "rsd" | "png" | "jpg" | "jpeg" | "ipv")).unwrap_or(false))
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
                 .collect()
         })

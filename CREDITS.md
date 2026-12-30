@@ -99,3 +99,11 @@ See the [copyright notices](assets/fallback/NOTICE.txt),
 Based on AbsentMotion by the AbsentMotion authors, https://github.com/Comett1225/AbsentMotion
 (Apache License 2.0): effect definitions, shape templates and the scene format. The licence
 and NOTICE are in `assets/motion/`.
+
+## ibisPaint `.ipv` import
+
+`src/drawing/ipv.rs` is an independent Rust implementation of the file layout
+described in GGgoBRO's reverse-engineering notes
+(<https://github.com/GGgoBRO/Ibis-.ipv-editor>, `IPV_FORMAT.md`). No code or
+sample data from that project is included. ibisPaint is a product of ibis inc.;
+rustudio is not affiliated with it.
