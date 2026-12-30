@@ -12,6 +12,7 @@ use super::brush::{self, Brush, Kind, SPoint, Tip};
 use super::color::Rgba;
 use super::doc::{CompositeOpts, Drawing, IRect, Selection, Symmetry};
 use super::fill::{self, BucketOpts, GradientKind};
+use super::hand::{self, Hand};
 use super::filters::{self, Filter, FILTER_NAMES};
 use super::io::{self, Fit, Format};
 use super::raster;
@@ -931,13 +932,51 @@ fn layer(st: &mut Studio, a: &J) -> R<Vec<J>> {
         "merge_down" => st.doc.merge_down(t)?,
         "flatten" => st.doc.flatten()?,
         "set" => apply_layer_props(st, t, a)?,
+        "stages" => add_stages(st, a)?,
         "clear" => {
             st.doc.active = t;
             fill::clear(&mut st.doc)?;
         }
-        other => return Err(format!("Unknown layer action \"{other}\". Use list, add, delete, duplicate, select, rename, move, merge_down, flatten, set or clear.")),
+        other => return Err(format!("Unknown layer action \"{other}\". Use list, add, delete, duplicate, select, rename, move, merge_down, flatten, set, clear or stages.")),
     }
     Ok(text(json!({"ok": true, "layers": layers_json(st), "active_layer": st.doc.active})))
+}
+
+/// The layers of a painter's workflow, bottom to top:
+/// (skip key, layer name, blend, opacity, clipped to the flats).
+const STAGES: [(&str, &str, Blend, f32, bool); 7] = [
+    ("flats", "Flats", Blend::Normal, 1.0, false),
+    ("shadows", "Shadows", Blend::Multiply, 0.8, true),
+    ("highlights", "Highlights", Blend::Screen, 0.8, true),
+    ("construction", "Construction", Blend::Normal, 0.35, false),
+    ("sketch", "Rough sketch", Blend::Normal, 0.6, false),
+    ("lineart", "Line art", Blend::Normal, 1.0, false),
+    ("details", "Details", Blend::Normal, 1.0, false),
+];
+
+/// Adds the workflow layers above what is there, except those named in "skip"
+/// and those that already exist. The first sketching layer becomes active.
+fn add_stages(st: &mut Studio, a: &J) -> R<()> {
+    let skip: Vec<&str> = a.get("skip").and_then(J::as_array).map(|v| v.iter().filter_map(J::as_str).collect()).unwrap_or_default();
+    if let Some(bad) = skip.iter().find(|s| !STAGES.iter().any(|t| t.0 == **s)) {
+        return Err(format!("Unknown stage \"{bad}\". Stages: {}.", STAGES.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")));
+    }
+    let wanted: Vec<_> = STAGES.iter().filter(|t| !skip.contains(&t.0) && !st.doc.layers.iter().any(|l| l.name == t.1)).collect();
+    let has_flats = !skip.contains(&"flats");
+    for &&(_, name, blend, opacity, clip) in &wanted {
+        let at = st.doc.layers.len();
+        let i = st.doc.add_layer(Some(name), Some(at))?;
+        st.doc.set_layer_props(i, |p| {
+            p.blend = blend;
+            p.opacity = opacity;
+            p.clip = clip && has_flats;
+        })?;
+    }
+    let first = ["Construction", "Rough sketch", "Line art"];
+    if let Some(i) = first.iter().find_map(|n| st.doc.layers.iter().position(|l| l.name == *n)) {
+        st.doc.active = i;
+    }
+    Ok(())
 }
 
 fn apply_layer_props(st: &mut Studio, i: usize, a: &J) -> R<()> {
@@ -1092,6 +1131,21 @@ fn symmetry_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
 
 // ── draw_stroke / draw_shape ─────────────────────────────────────────────────
 
+/// `hand: {wobble, pressure, passes, seed}`, or `true` for gentle defaults.
+fn hand_arg(v: Option<&J>) -> Option<Hand> {
+    let v = v?;
+    if v.as_bool() == Some(false) || v.is_null() {
+        return None;
+    }
+    let h = Hand {
+        wobble: num(v, "wobble").unwrap_or(1.5),
+        pressure: num(v, "pressure").unwrap_or(0.5),
+        passes: int(v, "passes").unwrap_or(1).max(1) as u32,
+        seed: int(v, "seed").unwrap_or(1) as u32,
+    };
+    Some(h.clamped())
+}
+
 fn stroke(st: &mut Studio, a: &J) -> R<Vec<J>> {
     use_layer(st, a)?;
     let list = a.get("strokes").and_then(J::as_array).ok_or("\"strokes\" (an array of {points: [[x,y],...]}) is required.")?;
@@ -1121,8 +1175,16 @@ fn stroke(st: &mut Studio, a: &J) -> R<Vec<J>> {
         apply_with_saved(&mut b, &st.custom, s).map_err(|e| format!("stroke {n}: {e}"))?;
         let c = color_arg(s, "color").map_err(|e| format!("stroke {n}: {e}"))?.unwrap_or(st.color);
         let smooth = boolean(s, "smooth").or_else(|| boolean(a, "smooth")).unwrap_or(true);
-        let r = brush::render_stroke(&mut st.doc, &b, c, &pts, smooth, false).map_err(|e| format!("stroke {n}: {e}"))?;
-        dirty = dirty.union(r);
+        let hand = hand_arg(s.get("hand").or_else(|| a.get("hand")));
+        let passes = hand.map_or(1, |h| h.passes);
+        for k in 0..passes {
+            let path = match &hand {
+                Some(h) => hand::pass(&pts, h, n as u32, k, smooth),
+                None => pts.clone(),
+            };
+            let r = brush::render_stroke(&mut st.doc, &b, c, &path, smooth, false).map_err(|e| format!("stroke {n}: {e}"))?;
+            dirty = dirty.union(r);
+        }
     }
     done(st, dirty, json!({"strokes": list.len(), "points": total}))
 }
@@ -1927,8 +1989,18 @@ mod tests {
     }
 
     #[test]
-    fn ipv_cannot_be_saved() {
+    fn workflow_stage_layers_and_hand_drawn_strokes() {
         let mut s = Studio::default();
+        run(&mut s, "draw_layer", json!({"action": "stages", "skip": ["details"]}));
+        let names: Vec<String> = s.doc.layers.iter().map(|l| l.name.clone()).collect();
+        assert!(names.ends_with(&["Flats", "Shadows", "Highlights", "Construction", "Rough sketch", "Line art"].map(String::from)));
+        assert_eq!(s.doc.layers[s.doc.active].name, "Construction");
+        let n = s.doc.layers.len();
+        run(&mut s, "draw_layer", json!({"action": "stages", "skip": ["details"]}));
+        assert_eq!(s.doc.layers.len(), n, "running it twice adds nothing");
+        assert!(fails(&mut s, "draw_layer", json!({"action": "stages", "skip": ["ink"]})).contains("Stages:"));
+        run(&mut s, "draw_stroke", json!({"hand": {"passes": 3, "wobble": 4}, "strokes": [{"points": [[100, 100], [600, 300]]}]}));
+        assert!(s.doc.layers[s.doc.active].px.iter().skip(3).step_by(4).any(|&a| a > 0));
         assert!(fails(&mut s, "draw_canvas", json!({"action": "save", "path": "art.ipv"})).contains("import only"));
     }
 }

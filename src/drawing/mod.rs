@@ -18,6 +18,7 @@ pub mod color;
 pub mod doc;
 pub mod fill;
 pub mod filters;
+pub mod hand;
 pub mod io;
 pub mod ipv;
 pub mod persist;
