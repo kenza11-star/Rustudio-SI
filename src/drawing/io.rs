@@ -6,6 +6,8 @@ use serde_json::{json, Value as J};
 use super::b64;
 use super::blend::Blend;
 use super::color::Rgba;
+use super::ipv::IpvEdit;
+use super::psd::{self, PsdLayer};
 use super::doc::{check_size, straight_to_premul, CompositeOpts, Drawing, Layer, MAX_LAYERS};
 use super::transform::{resample, Affine};
 
@@ -19,6 +21,9 @@ pub enum Format {
     Jpeg,
     /// The layered project file.
     Rsd,
+    Psd,
+    /// ibisPaint; written only over an existing .ipv (`export_ipv`).
+    Ipv,
 }
 
 impl Format {
@@ -27,6 +32,8 @@ impl Format {
             "png" => Some(Format::Png),
             "jpg" | "jpeg" => Some(Format::Jpeg),
             "rsd" | "project" => Some(Format::Rsd),
+            "psd" => Some(Format::Psd),
+            "ipv" => Some(Format::Ipv),
             _ => None,
         }
     }
@@ -40,6 +47,8 @@ impl Format {
             Format::Png => "png",
             Format::Jpeg => "jpg",
             Format::Rsd => "rsd",
+            Format::Psd => "psd",
+            Format::Ipv => "ipv",
         }
     }
 }
@@ -96,7 +105,119 @@ pub fn export(d: &Drawing, fmt: Format, opts: &CompositeOpts) -> Result<Vec<u8>,
         Format::Png => encode_png(&d.flatten_straight(opts), d.w, d.h),
         Format::Jpeg => encode_jpeg(&d.flatten_straight(&CompositeOpts { paper: true, ..*opts }), d.w, d.h),
         Format::Rsd => to_rsd(d).map(String::into_bytes),
+        Format::Psd => to_psd(d),
+        Format::Ipv => Err("Writing .ipv needs an existing .ipv to base it on.".into()),
     }
+}
+
+const PAPER_LAYER: &str = "Paper";
+
+fn straight(px: &[u8]) -> Vec<u8> {
+    let mut v = px.to_vec();
+    super::doc::premul_to_straight(&mut v);
+    v
+}
+
+/// The picture as other programs preview it: flattened over white.
+fn over_white(d: &Drawing) -> Vec<u8> {
+    let mut px = d.flatten_straight(&CompositeOpts { paper: true, only_layer: None });
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    px
+}
+
+/// Every layer with its settings; the paper becomes a solid bottom layer.
+pub fn to_psd(d: &Drawing) -> Result<Vec<u8>, String> {
+    let mut layers = Vec::new();
+    if let Some(c) = d.paper {
+        let px = [c.r, c.g, c.b, 255].repeat(d.w * d.h);
+        layers.push(PsdLayer { name: PAPER_LAYER.into(), visible: true, opacity: 1.0, blend: "normal", clip: false, alpha_lock: false, px });
+    }
+    for l in &d.layers {
+        layers.push(PsdLayer {
+            name: l.name.clone(),
+            visible: l.visible,
+            opacity: l.opacity,
+            blend: l.blend.name(),
+            clip: l.clip,
+            alpha_lock: l.alpha_lock,
+            px: straight(&l.px),
+        });
+    }
+    psd::write(d.w, d.h, &layers, &over_white(d))
+}
+
+fn from_psd(bytes: &[u8]) -> Result<(Drawing, Vec<String>), String> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("The .psd file is too large.".into());
+    }
+    let mut file = psd::parse(bytes)?;
+    check_size(file.w, file.h)?;
+    let mut paper = None;
+    if file.layers.len() > 1 {
+        let l = &file.layers[0];
+        let p = &l.px[..4];
+        if l.name == PAPER_LAYER && l.visible && l.opacity >= 1.0 && l.blend == "normal" && p[3] == 255 && l.px.chunks_exact(4).all(|q| q == p) {
+            paper = Some(Rgba::new(p[0], p[1], p[2], 255));
+            file.layers.remove(0);
+        }
+    }
+    if file.layers.len() > MAX_LAYERS {
+        return Err(format!("The .psd file has {} layers; the limit is {MAX_LAYERS}.", file.layers.len()));
+    }
+    let mut d = Drawing::new(file.w, file.h, paper)?;
+    d.layers.clear();
+    for layer in file.layers {
+        let id = d.alloc_id();
+        let mut l = Layer::new(id, &layer.name, 0, 0);
+        l.px = layer.px;
+        straight_to_premul(&mut l.px);
+        l.visible = layer.visible;
+        l.opacity = layer.opacity;
+        l.blend = Blend::from_name(layer.blend).unwrap_or(Blend::Normal);
+        l.clip = layer.clip;
+        l.alpha_lock = layer.alpha_lock;
+        d.layers.push(l);
+    }
+    d.active = d.layers.len() - 1;
+    d.bump(super::doc::IRect::new(0, 0, file.w as i32, file.h as i32));
+    Ok((d, file.notes))
+}
+
+/// The drawing written over `template`, the .ipv it was opened from. Layers
+/// that were not painted on keep the template's exact bytes.
+pub fn export_ipv(d: &Drawing, template: &[u8]) -> Result<Vec<u8>, String> {
+    let old = super::ipv::parse(template, &decode_image)?;
+    if (old.w, old.h) != (d.w, d.h) {
+        return Err(format!("The .ipv canvas is {} x {} but the drawing is {} x {}.", old.w, old.h, d.w, d.h));
+    }
+    if d.paper.is_some_and(|c| c != Rgba::WHITE) {
+        return Err("The paper color cannot be changed in an .ipv export; use white or transparent.".into());
+    }
+    if d.layers.iter().any(|l| l.blend != Blend::Normal || l.clip) {
+        return Err("Blend modes and clipping cannot be written to .ipv yet. Set those layers to normal, or save as .psd.".into());
+    }
+    let edits = d
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let same = old.layers.get(i).is_some_and(|o| {
+                let mut px = o.px.clone();
+                straight_to_premul(&mut px);
+                px == l.px
+            });
+            IpvEdit { name: l.name.clone(), visible: l.visible, opacity: l.opacity, px: (!same).then(|| straight(&l.px)) }
+        })
+        .collect::<Vec<_>>();
+    let preview = encode_png(&over_white(d), d.w, d.h)?;
+    let encode = |w: usize, h: usize, px: &[u8]| encode_png(px, w, h);
+    super::ipv::rewrite(template, &edits, d.paper.is_some(), &preview, &decode_image, &encode)
 }
 
 pub fn to_rsd(d: &Drawing) -> Result<String, String> {
@@ -193,7 +314,7 @@ pub fn from_rsd(text: &str) -> Result<Drawing, String> {
 /// Writes the picture to `path` (the format comes from the extension unless
 /// given). Returns the format and the number of bytes written.
 pub fn save_to_path(d: &Drawing, path: &str, fmt: Option<Format>, opts: &CompositeOpts) -> Result<(Format, usize), String> {
-    let fmt = fmt.or_else(|| Format::from_path(path)).ok_or("Use a .png, .jpg or .rsd file name.")?;
+    let fmt = fmt.or_else(|| Format::from_path(path)).ok_or("Use a .png, .jpg, .rsd or .psd file name.")?;
     let bytes = export(d, fmt, opts)?;
     if let Some(parent) = std::path::Path::new(path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -242,6 +363,9 @@ fn from_ipv(bytes: &[u8]) -> Result<(Drawing, Vec<String>), String> {
 
 /// `load_from_bytes`, also returning import warnings (only .ipv has any).
 pub fn load_with_notes(bytes: &[u8], hint: Option<Format>) -> Result<(Drawing, Vec<String>), String> {
+    if psd::looks_like_psd(bytes) {
+        return from_psd(bytes);
+    }
     if super::ipv::looks_like_ipv(bytes) {
         return from_ipv(bytes);
     }
@@ -331,6 +455,31 @@ mod tests {
         assert!(!d.layers[0].visible && !d.can_undo());
         assert_eq!(&d.layers[0].px[(4 + 1) * 4..(4 + 1) * 4 + 4], &[255, 0, 0, 255]);
         assert_eq!(notes.len(), 2, "blend mode and folder");
+    }
+
+    #[test]
+    fn psd_keeps_layers_and_paper_through_the_app_loader() {
+        let d = sample();
+        let (back, notes) = load_with_notes(&export(&d, Format::Psd, &CompositeOpts { paper: true, only_layer: None }).unwrap(), None).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(back.paper, d.paper);
+        assert_eq!(back.layers.len(), 2);
+        assert_eq!(back.layers[0].px, d.layers[0].px);
+        let l = &back.layers[1];
+        assert!(l.name == "Shade" && l.blend == Blend::Multiply && l.alpha_lock && l.clip && !l.visible);
+    }
+
+    #[test]
+    fn ipv_is_written_back_over_its_template() {
+        let template = super::super::ipv::tests::sample(|w, h, px| encode_png(px, w, h).unwrap());
+        let (mut d, _) = load_with_notes(&template, None).unwrap();
+        assert!(export_ipv(&d, &template).unwrap() == template, "nothing changed, so nothing differs");
+        d.layers[0].px[0..4].copy_from_slice(&[0, 255, 0, 255]);
+        let out = export_ipv(&d, &template).unwrap();
+        let (back, _) = load_with_notes(&out, None).unwrap();
+        assert_eq!(back.layers[0].px, d.layers[0].px);
+        d.add_layer(Some("Extra"), None).unwrap();
+        assert!(export_ipv(&d, &template).unwrap_err().contains("add, remove"));
     }
 
     #[test]

@@ -173,7 +173,7 @@ impl Editor {
             return;
         }
         use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Drawing", &["rsd", "png", "jpg", "jpeg", "ipv"]);
+        let d = rfd::AsyncFileDialog::new().add_filter("Drawing", &["rsd", "png", "jpg", "jpeg", "ipv", "psd"]);
         self.dialogs.start(Purpose::DrawOpen, d, Kind::PickFile);
     }
 

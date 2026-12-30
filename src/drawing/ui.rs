@@ -429,7 +429,7 @@ fn recent_files() -> Vec<std::path::PathBuf> {
     let mut v: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(Studio::default_dir())
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .filter(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "rsd" | "png" | "jpg" | "jpeg" | "ipv")).unwrap_or(false))
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "rsd" | "png" | "jpg" | "jpeg" | "ipv" | "psd")).unwrap_or(false))
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
                 .collect()
         })
@@ -463,7 +463,7 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
         }
         ui.close();
     }
-    for (label, fmt) in [("Export PNG", "png"), ("Export JPG", "jpg")] {
+    for (label, fmt) in [("Export PNG", "png"), ("Export JPG", "jpg"), ("Export PSD", "psd")] {
         if ui.button(label).clicked() {
             if let Some(v) = run(st, "draw_canvas", json!({"action": "save", "format": fmt})) {
                 st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
@@ -474,6 +474,13 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
     ui.separator();
     if ui.button("Open file...").clicked() {
         st.ui.want_open_pick = true;
+        ui.close();
+    }
+    // Only a drawing opened from an .ipv can be written back to one.
+    if st.file.as_ref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".ipv")) && ui.button("Export IPV (copy)").clicked() {
+        if let Some(v) = run(st, "draw_canvas", json!({"action": "save", "format": "ipv"})) {
+            st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+        }
         ui.close();
     }
     let files = recent_files();

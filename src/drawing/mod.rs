@@ -22,6 +22,7 @@ pub mod hand;
 pub mod io;
 pub mod ipv;
 pub mod persist;
+pub mod psd;
 pub mod raster;
 pub mod reference;
 pub mod select;

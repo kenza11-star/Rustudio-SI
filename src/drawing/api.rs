@@ -798,6 +798,29 @@ fn anchor_arg(a: &J) -> (f32, f32) {
     }
 }
 
+/// Writes a copy of the template .ipv ("template", else the .ipv that was
+/// opened) carrying the drawing's layers. The template is never overwritten.
+fn save_ipv(st: &mut Studio, a: &J, path: &str) -> R<Vec<J>> {
+    let template = string(a, "template")
+        .map(String::from)
+        .or_else(|| st.file.clone().filter(|p| p.to_ascii_lowercase().ends_with(".ipv")))
+        .ok_or("Saving .ipv needs a \"template\": an existing .ipv with the same canvas size and layers (or open one first).")?;
+    if a.get("layer").is_some() {
+        return Err("An .ipv export always holds every layer.".into());
+    }
+    let template = access::resolve_read(&template, &Studio::default_dir(), &st.grants)?;
+    let target = access::resolve_write(path, &Studio::default_dir(), &st.grants)?;
+    if std::fs::canonicalize(&target).is_ok_and(|t| t == template) {
+        return Err("Save the .ipv under a new name; the original is not overwritten.".into());
+    }
+    let old = std::fs::read(&template).map_err(|e| format!("{}: {e}", template.display()))?;
+    let bytes = io::export_ipv(&st.doc, &old)?;
+    access::write_atomic(&target, &bytes)?;
+    let target = target.to_string_lossy().into_owned();
+    Ok(text(json!({"ok": true, "path": target, "format": "ipv", "bytes": bytes.len(), "shared_path": publish(&target),
+        "note": "Experimental: not yet tried in ibisPaint. Keep the original file."})))
+}
+
 fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let action = string(a, "action").unwrap_or("info");
     match action {
@@ -811,7 +834,7 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
             Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "note": "A new drawing; the previous one and its undo history are gone."})))
         }
         "open" => {
-            let (bytes, hint, resolved) = bytes_arg(st, a)?.ok_or("Give \"path\" (a .rsd, .png, .jpg or .ipv file in the drawings folder) or \"data\" (base64).")?;
+            let (bytes, hint, resolved) = bytes_arg(st, a)?.ok_or("Give \"path\" (a .rsd, .psd, .png, .jpg or .ipv file in the drawings folder) or \"data\" (base64).")?;
             let (d, notes) = io::load_with_notes(&bytes, hint)?;
             drop(bytes);
             let (w, h, n) = (d.w, d.h, d.layers.len());
@@ -828,13 +851,14 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
                     Studio::default_dir().join(format!("drawing-{t}.{ext}")).to_string_lossy().into_owned()
                 }
             };
-            let fmt = string(a, "format").map(|f| Format::from_name(f).ok_or("format is png, jpg or rsd.")).transpose()?;
-            let only = layer_ref(st, a)?;
-            if path.to_ascii_lowercase().ends_with(".ipv") {
-                return Err("Saving .ipv is not supported (import only). Save as .rsd, .png or .jpg.".into());
+            let fmt = string(a, "format").map(|f| Format::from_name(f).ok_or("format is png, jpg, rsd, psd or ipv.")).transpose()?;
+            if fmt.or_else(|| Format::from_path(&path)) == Some(Format::Ipv) {
+                return save_ipv(st, a, &path);
             }
+            let only = layer_ref(st, a)?;
             let target = access::resolve_write(&path, &Studio::default_dir(), &st.grants)?.to_string_lossy().into_owned();
             let (fmt, bytes) = io::save_to_path(&st.doc, &target, fmt, &CompositeOpts { paper: boolean(a, "paper") != Some(false), only_layer: only })?;
+            // An opened .ipv stays the template for .ipv export.
             if fmt == Format::Rsd {
                 st.file = Some(target.clone());
             }
@@ -2001,6 +2025,6 @@ mod tests {
         assert!(fails(&mut s, "draw_layer", json!({"action": "stages", "skip": ["ink"]})).contains("Stages:"));
         run(&mut s, "draw_stroke", json!({"hand": {"passes": 3, "wobble": 4}, "strokes": [{"points": [[100, 100], [600, 300]]}]}));
         assert!(s.doc.layers[s.doc.active].px.iter().skip(3).step_by(4).any(|&a| a > 0));
-        assert!(fails(&mut s, "draw_canvas", json!({"action": "save", "path": "art.ipv"})).contains("import only"));
+        assert!(fails(&mut s, "draw_canvas", json!({"action": "save", "path": "art.ipv"})).contains("template"));
     }
 }
