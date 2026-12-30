@@ -2103,6 +2103,7 @@ impl Editor {
             Purpose::ImportLocalPlugins => {}
             Purpose::TerrainImage { height } => self.load_import_image(path, height),
             Purpose::DrawReference => self.load_drawing_reference(path),
+            Purpose::DrawOpen => self.load_drawing_file(path),
             Purpose::MotionMedia => self.load_motion_media(path),
             Purpose::NativePlugin { plugin_id, tag } => {
                 self.native_plugin_handle_file(&plugin_id, &tag, path)

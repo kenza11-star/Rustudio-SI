@@ -323,6 +323,17 @@ mod tests {
     }
 
     #[test]
+    fn an_ipv_opens_as_layers_with_real_pngs_inside() {
+        let bytes = super::super::ipv::tests::sample(|w, h, px| encode_png(px, w, h).unwrap());
+        let (d, notes) = load_with_notes(&bytes, None).unwrap();
+        assert_eq!((d.w, d.h, d.layers.len()), (4, 3, 1));
+        assert_eq!(d.layers[0].name, "Ink");
+        assert!(!d.layers[0].visible && !d.can_undo());
+        assert_eq!(&d.layers[0].px[(4 + 1) * 4..(4 + 1) * 4 + 4], &[255, 0, 0, 255]);
+        assert_eq!(notes.len(), 3);
+    }
+
+    #[test]
     fn png_round_trips_pixels() {
         let (w, h) = (3, 2);
         let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 256) as u8).collect();

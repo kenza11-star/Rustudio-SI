@@ -266,7 +266,7 @@ pub fn parse(bytes: &[u8], png: PngDecoder) -> Result<Ipv, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn record(kind: u8, ty: u8, p: &[u8]) -> Vec<u8> {
@@ -307,7 +307,7 @@ mod tests {
 
     /// A 4 x 3 canvas with one hidden folder holding one layer of two pixels:
     /// red at the box's bottom left (1, 1), blue at its top right (2, 0).
-    fn sample() -> Vec<u8> {
+    pub(crate) fn sample(encode: impl Fn(usize, usize, &[u8]) -> Vec<u8>) -> Vec<u8> {
         let mut rp = b"RPNG".to_vec();
         rp.extend(45u32.to_be_bytes());
         rp.extend(0u32.to_be_bytes());
@@ -322,7 +322,7 @@ mod tests {
         }
         let mut px = vec![0u8; 32];
         px[..8].copy_from_slice(&[255, 0, 0, 255, 0, 0, 255, 255]);
-        let png = fake_png(8, 1, &px);
+        let png = encode(8, 1, &px);
         rp.extend((png.len() as u32).to_be_bytes());
         rp.extend(png);
 
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn layers_pixels_and_settings_are_read() {
-        let f = parse(&sample(), &decode).unwrap();
+        let f = parse(&sample(fake_png), &decode).unwrap();
         assert_eq!((f.w, f.h, f.layers.len()), (4, 3, 1));
         let l = &f.layers[0];
         assert_eq!(l.name, "Ink");
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn damaged_files_are_refused_without_panicking() {
-        let good = sample();
+        let good = sample(fake_png);
         assert!(parse(b"not an ipv file at all", &decode).is_err());
         for cut in 0..good.len() {
             assert!(parse(&good[..cut], &decode).is_err(), "cut at {cut}");

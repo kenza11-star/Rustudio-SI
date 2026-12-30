@@ -147,6 +147,8 @@ pub struct UiState {
     delete_armed: Option<std::path::PathBuf>,
     /// File > Load reference was pressed; the editor opens the file dialog.
     pub want_reference_pick: bool,
+    /// File > Open file was pressed; the editor opens the file dialog.
+    pub want_open_pick: bool,
     /// Show the reference over the canvas (on screen only; never part of the drawing).
     pub ref_overlay: bool,
     pub ref_opacity: f32,
@@ -185,6 +187,7 @@ impl Default for UiState {
             brush_name: String::new(),
             delete_armed: None,
             want_reference_pick: false,
+            want_open_pick: false,
             ref_overlay: false,
             ref_opacity: 0.5,
             ref_tex: None,
@@ -234,6 +237,19 @@ fn run(st: &mut Studio, tool: &str, args: J) -> Option<J> {
         Err(e) => {
             st.ui.say(e);
             None
+        }
+    }
+}
+
+/// Opens a drawing or picture from the screen, and says what an import left out.
+pub fn open_file(st: &mut Studio, path: &str) {
+    cancel_stroke(st);
+    if let Some(v) = run(st, "draw_canvas", json!({"action": "open", "path": path})) {
+        let notes: Vec<&str> = v["import_notes"].as_array().map(|a| a.iter().filter_map(J::as_str).collect()).unwrap_or_default();
+        match notes.len() {
+            0 => {}
+            1 => st.ui.say(notes[0]),
+            n => st.ui.say(format!("{} (and {} more import notes)", notes[0], n - 1)),
         }
     }
 }
@@ -455,6 +471,11 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
             ui.close();
         }
     }
+    ui.separator();
+    if ui.button("Open file...").clicked() {
+        st.ui.want_open_pick = true;
+        ui.close();
+    }
     let files = recent_files();
     if !files.is_empty() {
         ui.separator();
@@ -463,8 +484,7 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
             let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
             ui.horizontal(|ui| {
                 if ui.button(&name).clicked() {
-                    cancel_stroke(st);
-                    run(st, "draw_canvas", json!({"action": "open", "path": f.to_string_lossy()}));
+                    open_file(st, &f.to_string_lossy());
                     ui.close();
                 }
                 // Two taps: the first arms, the second deletes.

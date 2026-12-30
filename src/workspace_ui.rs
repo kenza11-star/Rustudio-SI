@@ -103,6 +103,9 @@ impl Editor {
             if std::mem::take(&mut self.drawing.ui.want_reference_pick) {
                 self.pick_drawing_reference();
             }
+            if std::mem::take(&mut self.drawing.ui.want_open_pick) {
+                self.pick_drawing_file();
+            }
             if out.back {
                 act = Some(Act::Launcher);
             } else if out.activity {
@@ -162,6 +165,26 @@ impl Editor {
         use crate::file_dialog::{Kind, Purpose};
         let d = rfd::AsyncFileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]);
         self.dialogs.start(Purpose::DrawReference, d, Kind::PickFile);
+    }
+
+    /// Drawing Studio > File > Open file: a project, a picture or an ibisPaint .ipv.
+    fn pick_drawing_file(&mut self) {
+        if self.harness.selftest.is_some() {
+            return;
+        }
+        use crate::file_dialog::{Kind, Purpose};
+        let d = rfd::AsyncFileDialog::new().add_filter("Drawing", &["rsd", "png", "jpg", "jpeg", "ipv"]);
+        self.dialogs.start(Purpose::DrawOpen, d, Kind::PickFile);
+    }
+
+    /// The file chosen to open. Like the reference, only that one file is opened
+    /// up to the MCP file tools for this session.
+    pub fn load_drawing_file(&mut self, path: std::path::PathBuf) {
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        if !self.drawing.grants.contains(&real) {
+            self.drawing.grants.push(real.clone());
+        }
+        crate::drawing::ui::open_file(&mut self.drawing, &real.to_string_lossy());
     }
 
     /// The picture chosen as the reference (src/file_dialog.rs). Only that one file is
