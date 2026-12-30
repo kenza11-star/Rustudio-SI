@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(d.layers[0].name, "Ink");
         assert!(!d.layers[0].visible && !d.can_undo());
         assert_eq!(&d.layers[0].px[(4 + 1) * 4..(4 + 1) * 4 + 4], &[255, 0, 0, 255]);
-        assert_eq!(notes.len(), 3);
+        assert_eq!(notes.len(), 2, "blend mode and folder");
     }
 
     #[test]
