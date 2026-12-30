@@ -367,7 +367,8 @@ fn pack_rpng(px: &[u8], w: usize, h: usize, flag: u8, z2: u32, png: PngEncoder) 
     Ok(out)
 }
 
-fn edited_props(p: &[u8], old: &IpvLayer, new: &IpvEdit) -> Result<(u8, Vec<u8>), String> {
+/// The record's new payload, and a new "sub" byte when the name changed.
+fn edited_props(p: &[u8], old: &IpvLayer, new: &IpvEdit) -> Result<(Option<u8>, Vec<u8>), String> {
     let mut r = Reader::new(p);
     r.take(21)?;
     let old_name_len = r.u16()? as usize;
@@ -394,7 +395,8 @@ fn edited_props(p: &[u8], old: &IpvLayer, new: &IpvEdit) -> Result<(u8, Vec<u8>)
     out.extend((name.len() as u16).to_be_bytes());
     out.extend_from_slice(name);
     out.extend_from_slice(rest);
-    Ok((if name.is_empty() { 2 } else { 3 }, out))
+    let sub = (new.name != old.name).then_some(if name.is_empty() { 2 } else { 3 });
+    Ok((sub, out))
 }
 
 /// `template` with its layers replaced by `edits`. `paper_visible` sets the
@@ -482,7 +484,7 @@ pub fn rewrite(template: &[u8], edits: &[IpvEdit], paper_visible: bool, preview:
             frame(&mut new_foot, head, &paper);
         } else if let Some(i) = old.layers.iter().position(|l| l.id == id) {
             let (sub, paper) = edited_props(p, &old.layers[i], &edits[i])?;
-            frame(&mut new_foot, [head[0], head[1], head[2], sub], &paper);
+            frame(&mut new_foot, [head[0], head[1], head[2], sub.unwrap_or(head[3])], &paper);
         } else {
             frame(&mut new_foot, head, p);
         }
