@@ -25,6 +25,7 @@ pub mod persist;
 pub mod psd;
 pub mod raster;
 pub mod reference;
+pub mod replay;
 pub mod select;
 pub mod tiles;
 pub mod transform;
@@ -68,6 +69,8 @@ pub struct Studio {
     /// Folders the person picked on screen this session; MCP file tools may use them too.
     pub grants: Vec<std::path::PathBuf>,
     pub persist: persist::Persist,
+    /// How the picture was made, step by step.
+    pub replay: replay::Replay,
 }
 
 impl Default for Studio {
@@ -88,6 +91,7 @@ impl Default for Studio {
             doc_epoch: 0,
             grants: Vec::new(),
             persist: persist::Persist::default(),
+            replay: replay::Replay::default(),
         }
     }
 }

@@ -350,7 +350,6 @@ mod tests {
             ("draw_brush", json!({"preset": "G-Pen", "size": 6})),
             ("draw_color", json!({"action": "pick", "x": 5, "y": 5, "source": "reference"})),
             ("draw_fill", json!({"mode": "all", "color": "#1428be"})),
-            ("draw_shape", json!({"person_asked_for_shapes": true, "shapes": [{"type": "rect", "x": 100, "y": 50, "width": 200, "height": 200, "fill": "#c81414", "stroke": false}]})),
             ("draw_stroke", json!({"strokes": [{"points": [[20, 20], [380, 20]], "color": "#ffffff"}]})),
             ("draw_select", json!({"action": "rect", "x": 0, "y": 0, "width": 100, "height": 100})),
             ("draw_filter", json!({"filter": "invert"})),
@@ -368,6 +367,9 @@ mod tests {
             assert!(!r.is_error, "{tool} {args}: {}", r.summary());
             used.insert(tool);
         }
+        let shape = call(ed, &ctx, "draw_shape", json!({"person_asked_for_shapes": true, "shapes": [{"type": "rect", "x": 1, "y": 1, "width": 9, "height": 9}]}));
+        assert!(shape.is_error, "agents cannot place shapes");
+        used.insert("draw_shape");
         let mut engine: Vec<&str> = crate::drawing::api::TOOL_NAMES.to_vec();
         engine.sort();
         assert_eq!(used.into_iter().collect::<Vec<_>>(), engine, "every one of the tools was exercised");

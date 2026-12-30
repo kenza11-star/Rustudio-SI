@@ -50,11 +50,13 @@ pub fn call(st: &mut Studio, tool: &str, a: &J) -> R<Vec<J>> {
     }
     let reads = matches!(tool, "draw_info" | "draw_view");
     if !reads {
+        st.replay.sync(&st.doc, st.doc_epoch);
         st.doc.begin_group();
     }
     let r = dispatch(st, tool, a);
     if !reads {
         st.doc.end_group();
+        st.replay.sync(&st.doc, st.doc_epoch);
     }
     r
 }
@@ -329,7 +331,7 @@ fn layers_json(st: &Studio) -> J {
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                json!({"index": i, "id": l.id, "name": l.name, "visible": l.visible, "opacity": l.opacity, "blend": l.blend.name(),
+                json!({"number": i + 1, "index": i, "id": l.id, "name": l.name, "visible": l.visible, "opacity": l.opacity, "blend": l.blend.name(),
                        "locked": l.locked, "alpha_lock": l.alpha_lock, "clip": l.clip, "active": i == st.doc.active})
             })
             .collect(),
@@ -360,8 +362,10 @@ fn info(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let d = &st.doc;
     let mut v = json!({
         "canvas": {"width": d.w, "height": d.h, "paper": d.paper.map(|p| p.to_hex()), "coordinates": "pixels, origin top-left, x right, y down"},
+        "layer_count": d.layers.len(),
         "layers": layers_json(st),
         "active_layer": d.active,
+        "replay_steps": st.replay.steps(),
         "selection": selection_json(st),
         "symmetry": d.symmetry.name(),
         "brush": brush_json(&st.brush),
@@ -1207,6 +1211,7 @@ fn stroke(st: &mut Studio, a: &J) -> R<Vec<J>> {
                 None => pts.clone(),
             };
             let r = brush::render_stroke(&mut st.doc, &b, c, &path, smooth, false).map_err(|e| format!("stroke {n}: {e}"))?;
+            st.replay.record(&st.doc, r);
             dirty = dirty.union(r);
         }
     }

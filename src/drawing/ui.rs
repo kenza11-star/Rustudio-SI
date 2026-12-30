@@ -149,6 +149,13 @@ pub struct UiState {
     pub want_reference_pick: bool,
     /// File > Open file was pressed; the editor opens the file dialog.
     pub want_open_pick: bool,
+    /// The replay window is open.
+    pub replay_open: bool,
+    replay_at: usize,
+    replay_playing: bool,
+    replay_next: f64,
+    replay_tex: Option<egui::TextureHandle>,
+    replay_shown: Option<(usize, usize, u64)>,
     /// Show the reference over the canvas (on screen only; never part of the drawing).
     pub ref_overlay: bool,
     pub ref_opacity: f32,
@@ -188,6 +195,12 @@ impl Default for UiState {
             delete_armed: None,
             want_reference_pick: false,
             want_open_pick: false,
+            replay_open: false,
+            replay_at: 0,
+            replay_playing: false,
+            replay_next: 0.0,
+            replay_tex: None,
+            replay_shown: None,
             ref_overlay: false,
             ref_opacity: 0.5,
             ref_tex: None,
@@ -348,6 +361,11 @@ pub fn show(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str
         .show(ui, |ui| quick_bar(st, ui));
 
     egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::same(0))).show(ui, |ui| canvas_view(st, ui));
+    // Strokes drawn by hand, undo and redo are recorded once the pointer is up.
+    if !st.ui.press {
+        st.replay.sync(&st.doc, st.doc_epoch);
+    }
+    replay_window(st, &ctx);
     out
 }
 
@@ -461,6 +479,12 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
         if let Some(v) = run(st, "draw_canvas", args) {
             st.ui.say(format!("Saved {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
         }
+        ui.close();
+    }
+    if ui.button("Replay drawing").clicked() {
+        st.ui.replay_open = true;
+        st.ui.replay_at = 0;
+        st.ui.replay_playing = true;
         ui.close();
     }
     for (label, fmt) in [("Export PNG", "png"), ("Export JPG", "jpg"), ("Export PSD", "psd")] {
@@ -639,7 +663,54 @@ fn right_panel(st: &mut Studio, ui: &mut egui::Ui) {
     });
 }
 
+/// Plays back how the picture was made.
+fn replay_window(st: &mut Studio, ctx: &egui::Context) {
+    if !st.ui.replay_open {
+        return;
+    }
+    let total = st.replay.steps();
+    let now = ctx.input(|i| i.time);
+    if st.ui.replay_playing && now >= st.ui.replay_next {
+        st.ui.replay_at = (st.ui.replay_at + 1).min(total);
+        st.ui.replay_playing = st.ui.replay_at < total;
+        st.ui.replay_next = now + 0.08;
+    }
+    st.ui.replay_at = st.ui.replay_at.min(total);
+    let shown = (st.ui.replay_at, total, st.doc.version);
+    if st.ui.replay_shown != Some(shown) {
+        let image = egui::ColorImage::from_rgba_premultiplied([st.replay.w, st.replay.h], &st.replay.frame(st.ui.replay_at));
+        st.ui.replay_tex = Some(ctx.load_texture("dr_replay", image, egui::TextureOptions::LINEAR));
+        st.ui.replay_shown = Some(shown);
+    }
+    let mut open = true;
+    egui::Window::new("Replay drawing").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        if let Some(tex) = &st.ui.replay_tex {
+            let screen = ui.ctx().content_rect().size();
+            let size = tex.size_vec2();
+            let k = (screen.x * 0.7 / size.x).min(screen.y * 0.6 / size.y);
+            ui.image((tex.id(), size * k));
+        }
+        ui.horizontal(|ui| {
+            if ui.button(if st.ui.replay_playing { "Pause" } else { "Play" }).clicked() {
+                st.ui.replay_playing = !st.ui.replay_playing;
+                if st.ui.replay_playing && st.ui.replay_at >= total {
+                    st.ui.replay_at = 0;
+                }
+            }
+            ui.add(egui::Slider::new(&mut st.ui.replay_at, 0..=total).text(format!("of {total} steps")));
+        });
+        if st.replay.trimmed > 0 {
+            ui.label(format!("The first {} steps are merged into the start picture.", st.replay.trimmed));
+        }
+    });
+    st.ui.replay_open = open;
+    if st.ui.replay_playing {
+        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    }
+}
+
 fn layers_panel(st: &mut Studio, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new(format!("Layers: {} total, active #{}", st.doc.layers.len(), st.doc.active + 1)).size(13.0).color(theme::text_dim()));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let active = st.doc.active;
@@ -677,7 +748,7 @@ fn layers_panel(st: &mut Studio, ui: &mut egui::Ui) {
             p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
         }
         ti::paint(p, Rect::from_center_size(eye.center(), Vec2::splat(20.0)), if l.visible { "eye" } else { "eye-off" }, if l.visible { theme::text() } else { theme::text_dim() });
-        p.text(Pos2::new(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, &l.name, FontId::proportional(14.0), if l.visible { theme::text() } else { theme::text_dim() });
+        p.text(Pos2::new(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, format!("{}. {}", i + 1, l.name), FontId::proportional(14.0), if l.visible { theme::text() } else { theme::text_dim() });
         let mut flags = String::new();
         if l.locked {
             flags.push('L');
