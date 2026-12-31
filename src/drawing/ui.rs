@@ -170,6 +170,7 @@ pub struct UiState {
     replay_at: usize,
     replay_playing: bool,
     replay_next: f64,
+    replay_speed: u32,
     replay_tex: Option<egui::TextureHandle>,
     replay_shown: Option<(usize, usize, u64)>,
     /// Show the reference over the canvas (on screen only; never part of the drawing).
@@ -227,6 +228,7 @@ impl Default for UiState {
             replay_at: 0,
             replay_playing: false,
             replay_next: 0.0,
+            replay_speed: 2,
             replay_tex: None,
             replay_shown: None,
             ref_overlay: false,
@@ -395,8 +397,17 @@ pub fn show(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str
             .show(ui, |ui| timeline_panel(st, ui));
     }
 
+    if st.ui.replay_open {
+        egui::Panel::bottom("dr_replay_bar")
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }))
+            .show_separator_line(true)
+            .show(ui, |ui| replay_bar(st, ui));
+    }
+
     egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::same(0))).show(ui, |ui| {
-        if st.ui.timeline_open {
+        if st.ui.replay_open {
+            replay_view(st, ui);
+        } else if st.ui.timeline_open {
             animation_view(st, ui);
         } else {
             canvas_view(st, ui);
@@ -406,7 +417,6 @@ pub fn show(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str
     if !st.ui.press {
         st.replay.sync(&st.doc, st.doc_epoch);
     }
-    replay_window(st, &ctx);
     out
 }
 
@@ -529,6 +539,10 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
         ui.close();
     }
     if ui.button("Replay drawing").clicked() {
+        cancel_stroke(st);
+        st.ui.press = false;
+        st.replay.sync(&st.doc, st.doc_epoch);
+        st.ui.replay_shown = None;
         st.ui.replay_open = true;
         st.ui.replay_at = 0;
         st.ui.replay_playing = true;
@@ -894,49 +908,90 @@ fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
     });
 }
 
-/// Plays back how the picture was made.
-fn replay_window(st: &mut Studio, ctx: &egui::Context) {
-    if !st.ui.replay_open {
-        return;
-    }
+/// The picture at the replay position, fitted into the middle of the screen.
+fn replay_view(st: &mut Studio, ui: &mut egui::Ui) {
+    let rect = ui.available_rect_before_wrap();
+    let resp = ui.allocate_rect(rect, Sense::click());
+    let ctx = ui.ctx().clone();
     let total = st.replay.steps();
+    // A tap on the picture plays or pauses.
+    if resp.clicked() {
+        toggle_replay(st);
+    }
     let now = ctx.input(|i| i.time);
     if st.ui.replay_playing && now >= st.ui.replay_next {
-        st.ui.replay_at = (st.ui.replay_at + 1).min(total);
+        // At 1x a whole drawing takes about 30 seconds.
+        let jump = (total / 600).max(1) * st.ui.replay_speed as usize;
+        st.ui.replay_at = (st.ui.replay_at + jump).min(total);
         st.ui.replay_playing = st.ui.replay_at < total;
-        st.ui.replay_next = now + 0.08;
+        st.ui.replay_next = now + 0.05;
     }
     st.ui.replay_at = st.ui.replay_at.min(total);
     let shown = (st.ui.replay_at, total, st.doc.version);
-    if st.ui.replay_shown != Some(shown) {
+    if st.ui.replay_shown != Some(shown) && st.replay.w > 0 {
         let image = egui::ColorImage::from_rgba_premultiplied([st.replay.w, st.replay.h], &st.replay.frame(st.ui.replay_at));
         st.ui.replay_tex = Some(ctx.load_texture("dr_replay", image, egui::TextureOptions::LINEAR));
         st.ui.replay_shown = Some(shown);
     }
-    let mut open = true;
-    egui::Window::new("Replay drawing").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-        if let Some(tex) = &st.ui.replay_tex {
-            let screen = ui.ctx().content_rect().size();
-            let size = tex.size_vec2();
-            let k = (screen.x * 0.7 / size.x).min(screen.y * 0.6 / size.y);
-            ui.image((tex.id(), size * k));
+    if let Some(tex) = &st.ui.replay_tex {
+        let size = tex.size_vec2();
+        let k = (rect.width() / size.x).min(rect.height() / size.y) * 0.94;
+        let at = Rect::from_center_size(rect.center(), size * k);
+        ui.painter().rect_filled(at.expand(6.0), CornerRadius::same(8), Color32::from_gray(18));
+        ui.painter().image(tex.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+    if st.ui.replay_playing {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+fn toggle_replay(st: &mut Studio) {
+    st.ui.replay_playing = !st.ui.replay_playing;
+    if st.ui.replay_playing && st.ui.replay_at >= st.replay.steps() {
+        st.ui.replay_at = 0;
+    }
+}
+
+/// Progress bar, playback speed and saving.
+fn replay_bar(st: &mut Studio, ui: &mut egui::Ui) {
+    let total = st.replay.steps();
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click_and_drag());
+    if let Some(p) = resp.interact_pointer_pos() {
+        st.ui.replay_at = (((p.x - r.min.x) / r.width()).clamp(0.0, 1.0) * total as f32).round() as usize;
+        st.ui.replay_playing = false;
+    }
+    let done = if total == 0 { 0.0 } else { st.ui.replay_at.min(total) as f32 / total as f32 };
+    let track = Rect::from_center_size(r.center(), Vec2::new(r.width(), 6.0));
+    ui.painter().rect_filled(track, CornerRadius::same(3), theme::panel_alt());
+    ui.painter().rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * done, 6.0)), CornerRadius::same(3), theme::accent());
+    ui.painter().circle_filled(Pos2::new(track.min.x + track.width() * done, r.center().y), 9.0, Color32::WHITE);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(if st.ui.replay_playing { "Pause" } else { "Play" }).clicked() {
+            toggle_replay(st);
         }
-        ui.horizontal(|ui| {
-            if ui.button(if st.ui.replay_playing { "Pause" } else { "Play" }).clicked() {
-                st.ui.replay_playing = !st.ui.replay_playing;
-                if st.ui.replay_playing && st.ui.replay_at >= total {
-                    st.ui.replay_at = 0;
-                }
+        if ui.button("Restart").clicked() {
+            st.ui.replay_at = 0;
+            st.ui.replay_playing = true;
+        }
+        for speed in [1, 2, 4, 8] {
+            ui.selectable_value(&mut st.ui.replay_speed, speed, format!("{speed}x"));
+        }
+        ui.label(format!("{}%  ({} / {total} steps)", (done * 100.0).round(), st.ui.replay_at.min(total)));
+        if ui.add_enabled(total > 0, egui::Button::new("Save GIF")).clicked() {
+            if let Some(v) = run(st, "draw_anim", json!({"action": "export_replay"})) {
+                st.ui.say(format!("Saved {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
             }
-            ui.add(egui::Slider::new(&mut st.ui.replay_at, 0..=total).text(format!("of {total} steps")));
-        });
-        if st.replay.trimmed > 0 {
-            ui.label(format!("The first {} steps are merged into the start picture.", st.replay.trimmed));
+        }
+        if ui.button("Close").clicked() {
+            st.ui.replay_open = false;
+            st.ui.replay_playing = false;
         }
     });
-    st.ui.replay_open = open;
-    if st.ui.replay_playing {
-        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    if total == 0 {
+        ui.label("Draw something first; every stroke after opening the canvas is recorded.");
+    }
+    if st.replay.trimmed > 0 {
+        ui.label(format!("The first {} steps are merged into the start picture.", st.replay.trimmed));
     }
 }
 

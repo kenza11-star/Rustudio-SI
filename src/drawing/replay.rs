@@ -7,7 +7,7 @@
 use super::doc::{CompositeOpts, Drawing, IRect};
 
 /// Longest side of a replay picture.
-const SIDE: usize = 480;
+const SIDE: usize = 720;
 /// Memory kept for steps; older steps are folded into the first picture.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -107,6 +107,20 @@ impl Replay {
         }
     }
 
+    /// Turns the picture after `from` steps into the one after `to` steps.
+    pub fn advance(&self, out: &mut [u8], from: usize, to: usize) {
+        for s in self.steps.iter().take(to).skip(from) {
+            paste(out, self.w, s);
+        }
+    }
+
+    /// Which step each frame of a video shows: at most `max` evenly spread
+    /// steps, always starting empty and ending finished.
+    pub fn timeline(&self, max: usize) -> Vec<usize> {
+        let (total, n) = (self.steps.len(), self.steps.len().min(max.max(1)));
+        (0..=n).map(|i| if n == 0 { 0 } else { i * total / n }).collect()
+    }
+
     /// The picture after `n` steps (premultiplied RGBA, `w` by `h`).
     pub fn frame(&self, n: usize) -> Vec<u8> {
         let mut out = self.first.clone();
@@ -175,6 +189,12 @@ mod tests {
         assert!(r.w <= SIDE && r.h <= SIDE);
         assert!(r.frame(0).iter().all(|v| *v == 255));
         assert_ne!(r.frame(1), r.frame(2));
+        let mut walk = r.frame(0);
+        r.advance(&mut walk, 0, 1);
+        r.advance(&mut walk, 1, 2);
+        assert_eq!(walk, r.frame(2));
+        assert_eq!(r.timeline(10), vec![0, 1, 2]);
+        assert_eq!(r.timeline(1), vec![0, 2]);
         let mut fresh = Replay::default();
         fresh.sync(&d, 0);
         assert_eq!(r.frame(2), fresh.frame(0));

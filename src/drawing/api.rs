@@ -1226,6 +1226,43 @@ fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             }
             return Ok(text(json!({"ok": true, "folder": folder, "frames": st.doc.anim.frames, "fps": st.doc.anim.fps, "width": r.w, "height": r.h})));
         }
+        // The drawing process as a looping GIF, the finished picture held at the end.
+        "export_replay" => {
+            st.replay.sync(&st.doc, st.doc_epoch);
+            if st.replay.steps() == 0 {
+                return Err("Nothing has been drawn since this canvas was opened.".into());
+            }
+            let seconds = num(a, "seconds").unwrap_or(15.0).clamp(2.0, 60.0);
+            let mut steps = st.replay.timeline((seconds * 20.0).min(400.0) as usize);
+            let fps = ((steps.len() as f32 / seconds).round() as u32).clamp(1, 25);
+            steps.extend(std::iter::repeat_n(st.replay.steps(), fps as usize * 2));
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let path = string(a, "path").map(String::from).unwrap_or_else(|| Studio::default_dir().join(format!("replay-{t}.gif")).to_string_lossy().into_owned());
+            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &["gif"])?;
+            let replay = &st.replay;
+            let (mut buf, mut at) = (replay.frame(0), 0);
+            let frame = |i: u32| {
+                let to = steps[i as usize];
+                if to < at {
+                    (buf, at) = (replay.frame(to), to);
+                }
+                replay.advance(&mut buf, at, to);
+                at = to;
+                let mut px = buf.clone();
+                for p in px.chunks_exact_mut(4) {
+                    let white = 255 - p[3];
+                    for c in &mut p[..3] {
+                        *c = c.saturating_add(white);
+                    }
+                    p[3] = 255;
+                }
+                px
+            };
+            let bytes = gif::encode(replay.w, replay.h, steps.len() as u32, frame, fps)?;
+            access::write_atomic(&target, &bytes)?;
+            let target = target.to_string_lossy().into_owned();
+            return Ok(text(json!({"ok": true, "path": target, "frames": steps.len(), "fps": fps, "bytes": bytes.len(), "shared_path": publish(&target)})));
+        }
         "export" => {
             let path = match string(a, "path") {
                 Some(p) => p.to_string(),
@@ -1319,7 +1356,7 @@ fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             st.doc.anim.tracks.clear();
             st.doc.anim.effects.clear();
         }
-        other => return Err(format!("Unknown animation action \"{other}\". Use info, settings, key, delete_key, pivot, parent, effect, delete_effect, text, warp, delete_warp, clear, view, export or export_frames.")),
+        other => return Err(format!("Unknown animation action \"{other}\". Use info, settings, key, delete_key, pivot, parent, effect, delete_effect, text, warp, delete_warp, clear, view, export, export_frames or export_replay.")),
     }
     // Marks the project as changed so it is saved.
     let all = IRect::new(0, 0, st.doc.w as i32, st.doc.h as i32);
