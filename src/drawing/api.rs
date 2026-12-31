@@ -2024,7 +2024,7 @@ mod tests {
         let _ = call(&mut s, "draw_view", &json!({}));
         assert!(!s.doc.can_undo());
         assert!(call(&mut s, "draw_nothing", &json!({})).is_err());
-        assert_eq!(TOOL_NAMES.len(), 14);
+        assert_eq!(TOOL_NAMES.len(), 15);
     }
 
     // ── reference workflow ───────────────────────────────────────────────────

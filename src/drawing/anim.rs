@@ -131,7 +131,7 @@ impl Anim {
     /// True if `child` following `parent` would make a loop.
     pub fn would_loop(&self, child: u32, parent: u32) -> bool {
         let mut at = Some(parent);
-        for _ in 0..=self.tracks.len() {
+        for _ in 0..self.tracks.len() + 2 {
             match at {
                 Some(id) if id == child => return true,
                 Some(id) => at = self.tracks.get(&id).and_then(|t| t.parent),
@@ -291,6 +291,8 @@ mod tests {
         assert!(d.anim.would_loop(parent, child));
         assert!(d.anim.would_loop(child, child));
         assert!(!d.anim.would_loop(child, parent));
+        // The first link of an empty timeline is not a loop.
+        assert!(!Anim::default().would_loop(child, parent));
     }
 
     #[test]
