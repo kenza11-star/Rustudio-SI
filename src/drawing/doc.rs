@@ -311,6 +311,8 @@ pub struct Drawing {
     pub paper: Option<Rgba>,
     pub selection: Option<Selection>,
     pub symmetry: Symmetry,
+    /// Timeline keys for tweening; not part of undo.
+    pub anim: super::anim::Anim,
     /// Bumped by every change to pixels or structure.
     pub version: u64,
     /// Union of what changed since `take_dirty`.
@@ -342,6 +344,7 @@ impl Drawing {
             paper,
             selection: None,
             symmetry: Symmetry::None,
+            anim: Default::default(),
             version: 1,
             dirty: IRect::new(0, 0, w as i32, h as i32),
             next_id: 1,

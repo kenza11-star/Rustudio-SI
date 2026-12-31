@@ -10,6 +10,7 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, 
 use rustudio_engine::{theme, ti};
 use serde_json::{json, Value as J};
 
+use super::anim::{Ease, FxKind, Renderer, CAMERA, GRID, MAX_FRAMES};
 use super::brush::{self, Brush, Kind, SPoint, StrokeSession};
 use super::color::Rgba;
 use super::doc::{CompositeOpts, IRect, Symmetry};
@@ -147,6 +148,31 @@ pub struct UiState {
     delete_armed: Option<std::path::PathBuf>,
     /// File > Load reference was pressed; the editor opens the file dialog.
     pub want_reference_pick: bool,
+    /// File > Open file was pressed; the editor opens the file dialog.
+    pub want_open_pick: bool,
+    /// The timeline is open: the middle shows the animation, not the canvas.
+    pub timeline_open: bool,
+    anim_frame: u32,
+    /// Warp points are shown on the preview and can be dragged.
+    anim_warp: bool,
+    anim_drag: Option<usize>,
+    /// The timeline edits the camera instead of the active layer.
+    anim_camera: bool,
+    anim_text: String,
+    anim_color_red: bool,
+    anim_playing: bool,
+    anim_next: f64,
+    anim_cache: Option<((u64, u64), Renderer)>,
+    anim_tex: Option<egui::TextureHandle>,
+    anim_shown: Option<(u64, u64, u32)>,
+    /// The replay window is open.
+    pub replay_open: bool,
+    replay_at: usize,
+    replay_playing: bool,
+    replay_next: f64,
+    replay_speed: u32,
+    replay_tex: Option<egui::TextureHandle>,
+    replay_shown: Option<(usize, usize, u64)>,
     /// Show the reference over the canvas (on screen only; never part of the drawing).
     pub ref_overlay: bool,
     pub ref_opacity: f32,
@@ -185,6 +211,26 @@ impl Default for UiState {
             brush_name: String::new(),
             delete_armed: None,
             want_reference_pick: false,
+            want_open_pick: false,
+            timeline_open: false,
+            anim_frame: 0,
+            anim_warp: false,
+            anim_drag: None,
+            anim_camera: false,
+            anim_text: String::new(),
+            anim_color_red: true,
+            anim_playing: false,
+            anim_next: 0.0,
+            anim_cache: None,
+            anim_tex: None,
+            anim_shown: None,
+            replay_open: false,
+            replay_at: 0,
+            replay_playing: false,
+            replay_next: 0.0,
+            replay_speed: 2,
+            replay_tex: None,
+            replay_shown: None,
             ref_overlay: false,
             ref_opacity: 0.5,
             ref_tex: None,
@@ -234,6 +280,19 @@ fn run(st: &mut Studio, tool: &str, args: J) -> Option<J> {
         Err(e) => {
             st.ui.say(e);
             None
+        }
+    }
+}
+
+/// Opens a drawing or picture from the screen, and says what an import left out.
+pub fn open_file(st: &mut Studio, path: &str) {
+    cancel_stroke(st);
+    if let Some(v) = run(st, "draw_canvas", json!({"action": "open", "path": path})) {
+        let notes: Vec<&str> = v["import_notes"].as_array().map(|a| a.iter().filter_map(J::as_str).collect()).unwrap_or_default();
+        match notes.len() {
+            0 => {}
+            1 => st.ui.say(notes[0]),
+            n => st.ui.say(format!("{} (and {} more import notes)", notes[0], n - 1)),
         }
     }
 }
@@ -331,7 +390,33 @@ pub fn show(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str
         .show_separator_line(true)
         .show(ui, |ui| quick_bar(st, ui));
 
-    egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::same(0))).show(ui, |ui| canvas_view(st, ui));
+    if st.ui.timeline_open {
+        egui::Panel::bottom("dr_timeline")
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 6 }))
+            .show_separator_line(true)
+            .show(ui, |ui| timeline_panel(st, ui));
+    }
+
+    if st.ui.replay_open {
+        egui::Panel::bottom("dr_replay_bar")
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }))
+            .show_separator_line(true)
+            .show(ui, |ui| replay_bar(st, ui));
+    }
+
+    egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::same(0))).show(ui, |ui| {
+        if st.ui.replay_open {
+            replay_view(st, ui);
+        } else if st.ui.timeline_open {
+            animation_view(st, ui);
+        } else {
+            canvas_view(st, ui);
+        }
+    });
+    // Strokes drawn by hand, undo and redo are recorded once the pointer is up.
+    if !st.ui.press {
+        st.replay.sync(&st.doc, st.doc_epoch);
+    }
     out
 }
 
@@ -402,6 +487,12 @@ fn top_bar(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str>
                 st.ui.panel_open = !st.ui.panel_open;
             }
             ui.menu_button("File", |ui| file_menu(st, ui));
+            if text_btn(ui, "Timeline", 76.0, 30.0, st.ui.timeline_open).clicked() {
+                cancel_stroke(st);
+                st.ui.press = false;
+                st.ui.timeline_open = !st.ui.timeline_open;
+                st.ui.anim_playing = false;
+            }
             if let Some(msg) = notice {
                 ui.label(egui::RichText::new(msg).size(12.0).color(theme::warn()));
             }
@@ -413,7 +504,7 @@ fn recent_files() -> Vec<std::path::PathBuf> {
     let mut v: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(Studio::default_dir())
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .filter(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "rsd" | "png" | "jpg" | "jpeg")).unwrap_or(false))
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "rsd" | "png" | "jpg" | "jpeg" | "ipv" | "psd")).unwrap_or(false))
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
                 .collect()
         })
@@ -447,13 +538,35 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
         }
         ui.close();
     }
-    for (label, fmt) in [("Export PNG", "png"), ("Export JPG", "jpg")] {
+    if ui.button("Replay drawing").clicked() {
+        cancel_stroke(st);
+        st.ui.press = false;
+        st.replay.sync(&st.doc, st.doc_epoch);
+        st.ui.replay_shown = None;
+        st.ui.replay_open = true;
+        st.ui.replay_at = 0;
+        st.ui.replay_playing = true;
+        ui.close();
+    }
+    for (label, fmt) in [("Export PNG", "png"), ("Export JPG", "jpg"), ("Export PSD", "psd")] {
         if ui.button(label).clicked() {
             if let Some(v) = run(st, "draw_canvas", json!({"action": "save", "format": fmt})) {
                 st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
             }
             ui.close();
         }
+    }
+    ui.separator();
+    if ui.button("Open file...").clicked() {
+        st.ui.want_open_pick = true;
+        ui.close();
+    }
+    // Only a drawing opened from an .ipv can be written back to one.
+    if st.file.as_ref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".ipv")) && ui.button("Export IPV (copy)").clicked() {
+        if let Some(v) = run(st, "draw_canvas", json!({"action": "save", "format": "ipv"})) {
+            st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+        }
+        ui.close();
     }
     let files = recent_files();
     if !files.is_empty() {
@@ -463,8 +576,7 @@ fn file_menu(st: &mut Studio, ui: &mut egui::Ui) {
             let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
             ui.horizontal(|ui| {
                 if ui.button(&name).clicked() {
-                    cancel_stroke(st);
-                    run(st, "draw_canvas", json!({"action": "open", "path": f.to_string_lossy()}));
+                    open_file(st, &f.to_string_lossy());
                     ui.close();
                 }
                 // Two taps: the first arms, the second deletes.
@@ -584,6 +696,9 @@ fn quick_bar(st: &mut Studio, ui: &mut egui::Ui) {
             if text_btn(ui, "Deselect", 76.0, 28.0, false).clicked() {
                 run(st, "draw_select", json!({"action": "none"}));
             }
+            if text_btn(ui, "Cut to layer", 96.0, 28.0, false).clicked() {
+                run(st, "draw_edit", json!({"action": "cut_to_layer"}));
+            }
             if text_btn(ui, "Invert", 60.0, 28.0, false).clicked() {
                 run(st, "draw_select", json!({"action": "invert"}));
             }
@@ -612,7 +727,280 @@ fn right_panel(st: &mut Studio, ui: &mut egui::Ui) {
     });
 }
 
+/// The frame the timeline is on, fitted into the middle of the screen.
+fn animation_view(st: &mut Studio, ui: &mut egui::Ui) {
+    let rect = ui.available_rect_before_wrap();
+    let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+    let ctx = ui.ctx().clone();
+    let frames = st.doc.anim.frames;
+    let now = ctx.input(|i| i.time);
+    if st.ui.anim_playing {
+        let step = 1.0 / st.doc.anim.fps as f64;
+        if now >= st.ui.anim_next {
+            st.ui.anim_frame = (st.ui.anim_frame + 1) % frames;
+            st.ui.anim_next = now + step;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(step));
+    }
+    st.ui.anim_frame = st.ui.anim_frame.min(frames - 1);
+    let key = (st.doc_epoch, st.doc.version - st.doc.anim.rev);
+    if st.ui.anim_cache.as_ref().map(|c| c.0) != Some(key) {
+        st.ui.anim_cache = Some((key, Renderer::new(&st.doc, 640)));
+    }
+    let shown = (key.0, st.doc.version, st.ui.anim_frame);
+    let Some((_, renderer)) = &st.ui.anim_cache else { return };
+    if st.ui.anim_shown != Some(shown) {
+        let image = egui::ColorImage::from_rgba_premultiplied([renderer.w, renderer.h], &renderer.frame(&st.doc, st.ui.anim_frame));
+        st.ui.anim_tex = Some(ctx.load_texture("dr_anim", image, egui::TextureOptions::LINEAR));
+        st.ui.anim_shown = Some(shown);
+    }
+    if let Some(tex) = &st.ui.anim_tex {
+        let size = tex.size_vec2();
+        let k = (rect.width() / size.x).min(rect.height() / size.y) * 0.95;
+        let at = Rect::from_center_size(rect.center(), size * k);
+        ui.painter().image(tex.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        if st.ui.anim_warp && !st.ui.anim_camera && !st.ui.anim_playing {
+            warp_handles(st, ui, &resp, at);
+        }
+    }
+}
+
+/// Sixteen dots over the active layer; dragging one bends it on this frame.
+fn warp_handles(st: &mut Studio, ui: &egui::Ui, resp: &egui::Response, at: Rect) {
+    let Some((_, renderer)) = &st.ui.anim_cache else { return };
+    let (active, frame) = (st.doc.active, st.ui.anim_frame);
+    let (points, matrix) = renderer.handles(&st.doc, active, frame);
+    // Canvas pixels to screen points (the camera is not applied to the dots).
+    let scale = at.width() / st.doc.w as f32;
+    let screen: Vec<Pos2> = points.iter().map(|p| at.min + Vec2::new(p.0, p.1) * scale).collect();
+    if resp.drag_started() {
+        let near = resp.interact_pointer_pos().map(|p| p - resp.drag_delta());
+        st.ui.anim_drag = near.and_then(|p| {
+            (0..screen.len()).filter(|&i| screen[i].distance(p) < 36.0).min_by(|&a, &b| screen[a].distance(p).total_cmp(&screen[b].distance(p)))
+        });
+    }
+    if let Some(k) = st.ui.anim_drag.filter(|_| resp.dragged()) {
+        let d = resp.drag_delta() / scale;
+        if let (Some(inv), Some(l)) = (matrix.inverse(), st.doc.layers.get(active)) {
+            let old = st.doc.anim.warp(l.id, frame)[k];
+            let (dx, dy) = (inv.a * d.x + inv.c * d.y, inv.b * d.x + inv.d * d.y);
+            if (dx, dy) != (0.0, 0.0) {
+                run(st, "draw_anim", json!({"action": "warp", "layer": active, "frame": frame, "points": [{"col": k % GRID, "row": k / GRID, "dx": old.0 + dx, "dy": old.1 + dy}]}));
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        st.ui.anim_drag = None;
+    }
+    for (i, p) in screen.iter().enumerate() {
+        let color = if st.ui.anim_drag == Some(i) { Color32::WHITE } else { theme::accent() };
+        ui.painter().circle(*p, 7.0, color, Stroke::new(1.5, Color32::BLACK));
+    }
+}
+
+/// Playback, the key strip of the active layer, and its pose on this frame.
+/// Changing a value sets a key.
+fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
+    let (mut frames, mut fps) = (st.doc.anim.frames, st.doc.anim.fps);
+    let active = st.doc.active.min(st.doc.layers.len() - 1);
+    let camera = st.ui.anim_camera;
+    let id = if camera { CAMERA } else { st.doc.layers[active].id };
+    let name = if camera { "Camera".to_string() } else { format!("{}. {}", active + 1, st.doc.layers[active].name) };
+    let target = if camera { json!("camera") } else { json!(active) };
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(if st.ui.anim_playing { "Pause" } else { "Play" }).clicked() {
+            st.ui.anim_playing = !st.ui.anim_playing;
+        }
+        ui.label(format!("Frame {} / {}", st.ui.anim_frame + 1, frames));
+        ui.add(egui::DragValue::new(&mut frames).range(1..=MAX_FRAMES).suffix(" frames"));
+        ui.add(egui::DragValue::new(&mut fps).range(1..=50).suffix(" fps"));
+        if ui.button("Export PNG frames").clicked() {
+            if let Some(v) = run(st, "draw_anim", json!({"action": "export_frames"})) {
+                st.ui.say(format!("Saved {} frames in {}", v["frames"], v["folder"].as_str().unwrap_or("")));
+            }
+        }
+        for (label, format) in [("Export GIF", "gif"), ("Export MP4", "mp4")] {
+            if ui.button(label).clicked() {
+                if let Some(v) = run(st, "draw_anim", json!({"action": "export", "format": format})) {
+                    st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+                }
+            }
+        }
+    });
+    if (frames, fps) != (st.doc.anim.frames, st.doc.anim.fps) {
+        run(st, "draw_anim", json!({"action": "settings", "frames": frames, "fps": fps}));
+    }
+
+    // Key strip: tap or drag to move in time; squares are keys.
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click_and_drag());
+    let step = r.width() / frames as f32;
+    if let Some(p) = resp.interact_pointer_pos() {
+        st.ui.anim_frame = (((p.x - r.min.x) / step).max(0.0) as u32).min(frames - 1);
+        st.ui.anim_playing = false;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(r, CornerRadius::same(6), theme::panel_alt());
+    let x = |f: u32| r.min.x + (f as f32 + 0.5) * step;
+    painter.rect_filled(Rect::from_center_size(Pos2::new(x(st.ui.anim_frame), r.center().y), Vec2::new(step.max(3.0), r.height())), CornerRadius::same(3), theme::select_bg());
+    if let Some(t) = st.doc.anim.tracks.get(&id) {
+        for f in t.keys.keys().filter(|f| **f < frames) {
+            painter.rect_filled(Rect::from_center_size(Pos2::new(x(*f), r.center().y), Vec2::splat(9.0)), CornerRadius::same(2), theme::accent());
+        }
+    }
+
+    let frame = st.ui.anim_frame;
+    let old = st.doc.anim.pose(id, frame);
+    let mut p = old;
+    let mut parent = st.doc.anim.tracks.get(&id).and_then(|t| t.parent).and_then(|i| st.doc.layer_index(i));
+    let old_parent = parent;
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut st.ui.anim_camera, "Camera");
+        ui.add_enabled(!camera, egui::Checkbox::new(&mut st.ui.anim_warp, "Warp"));
+        if st.ui.anim_warp && !camera && ui.button("Delete warp").clicked() {
+            run(st, "draw_anim", json!({"action": "delete_warp", "layer": active, "frame": frame}));
+        }
+        ui.label(egui::RichText::new(&name).strong());
+        ui.add(egui::DragValue::new(&mut p.bend).prefix("Bend "));
+        ui.add(egui::DragValue::new(&mut p.x).prefix("X "));
+        ui.add(egui::DragValue::new(&mut p.y).prefix("Y "));
+        ui.add(egui::DragValue::new(&mut p.rotate).prefix("Turn "));
+        ui.add(egui::DragValue::new(&mut p.scale_x).speed(0.01).prefix("W "));
+        ui.add(egui::DragValue::new(&mut p.scale_y).speed(0.01).prefix("H "));
+        ui.add(egui::DragValue::new(&mut p.opacity).speed(0.01).range(0.0..=1.0).prefix("Opacity "));
+        egui::ComboBox::from_id_salt("dr_ease").selected_text(p.ease.name()).show_ui(ui, |ui| {
+            for e in Ease::ALL {
+                ui.selectable_value(&mut p.ease, e, e.name());
+            }
+        });
+        ui.add_enabled_ui(!camera, |ui| egui::ComboBox::from_id_salt("dr_parent").selected_text(parent.map_or("Follows: none".to_string(), |i| format!("Follows: {}", i + 1))).show_ui(ui, |ui| {
+            ui.selectable_value(&mut parent, None, "none");
+            for (i, l) in st.doc.layers.iter().enumerate().filter(|(i, _)| *i != active) {
+                ui.selectable_value(&mut parent, Some(i), format!("{}. {}", i + 1, l.name));
+            }
+        }));
+        let add = ui.button("Add key").clicked();
+        if add || p != old {
+            run(st, "draw_anim", json!({"action": "key", "layer": target, "frame": frame, "x": p.x, "y": p.y, "rotate": p.rotate, "bend": p.bend, "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "ease": p.ease.name()}));
+        }
+        let has = st.doc.anim.tracks.get(&id).is_some_and(|t| t.keys.contains_key(&frame));
+        if ui.add_enabled(has, egui::Button::new("Delete key")).clicked() {
+            run(st, "draw_anim", json!({"action": "delete_key", "layer": target, "frame": frame}));
+        }
+    });
+    if parent != old_parent {
+        run(st, "draw_anim", json!({"action": "parent", "layer": active, "parent": parent}));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Effect here:");
+        for kind in FxKind::ALL {
+            if ui.button(kind.name()).clicked() {
+                run(st, "draw_anim", json!({"action": "effect", "type": kind.name(), "start": frame, "end": frame + 5}));
+            }
+        }
+        let here = st.doc.anim.effects.iter().position(|e| (e.start..=e.end).contains(&frame));
+        if ui.add_enabled(here.is_some(), egui::Button::new("Remove effect")).clicked() {
+            run(st, "draw_anim", json!({"action": "delete_effect", "number": here.unwrap_or(0) + 1}));
+        }
+        ui.add(egui::TextEdit::singleline(&mut st.ui.anim_text).hint_text("Words").desired_width(140.0));
+        ui.checkbox(&mut st.ui.anim_color_red, "Red");
+        if ui.button("Add text layer").clicked() && !st.ui.anim_text.trim().is_empty() {
+            let color = if st.ui.anim_color_red { "#e01414" } else { "#ffffff" };
+            run(st, "draw_anim", json!({"action": "text", "text": st.ui.anim_text, "color": color}));
+        }
+    });
+}
+
+/// The picture at the replay position, fitted into the middle of the screen.
+fn replay_view(st: &mut Studio, ui: &mut egui::Ui) {
+    let rect = ui.available_rect_before_wrap();
+    let resp = ui.allocate_rect(rect, Sense::click());
+    let ctx = ui.ctx().clone();
+    let total = st.replay.steps();
+    // A tap on the picture plays or pauses.
+    if resp.clicked() {
+        toggle_replay(st);
+    }
+    let now = ctx.input(|i| i.time);
+    if st.ui.replay_playing && now >= st.ui.replay_next {
+        // At 1x a whole drawing takes about 30 seconds.
+        let jump = (total / 600).max(1) * st.ui.replay_speed as usize;
+        st.ui.replay_at = (st.ui.replay_at + jump).min(total);
+        st.ui.replay_playing = st.ui.replay_at < total;
+        st.ui.replay_next = now + 0.05;
+    }
+    st.ui.replay_at = st.ui.replay_at.min(total);
+    let shown = (st.ui.replay_at, total, st.doc.version);
+    if st.ui.replay_shown != Some(shown) && st.replay.w > 0 {
+        let image = egui::ColorImage::from_rgba_premultiplied([st.replay.w, st.replay.h], &st.replay.frame(st.ui.replay_at));
+        st.ui.replay_tex = Some(ctx.load_texture("dr_replay", image, egui::TextureOptions::LINEAR));
+        st.ui.replay_shown = Some(shown);
+    }
+    if let Some(tex) = &st.ui.replay_tex {
+        let size = tex.size_vec2();
+        let k = (rect.width() / size.x).min(rect.height() / size.y) * 0.94;
+        let at = Rect::from_center_size(rect.center(), size * k);
+        ui.painter().rect_filled(at.expand(6.0), CornerRadius::same(8), Color32::from_gray(18));
+        ui.painter().image(tex.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+    if st.ui.replay_playing {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+fn toggle_replay(st: &mut Studio) {
+    st.ui.replay_playing = !st.ui.replay_playing;
+    if st.ui.replay_playing && st.ui.replay_at >= st.replay.steps() {
+        st.ui.replay_at = 0;
+    }
+}
+
+/// Progress bar, playback speed and saving.
+fn replay_bar(st: &mut Studio, ui: &mut egui::Ui) {
+    let total = st.replay.steps();
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click_and_drag());
+    if let Some(p) = resp.interact_pointer_pos() {
+        st.ui.replay_at = (((p.x - r.min.x) / r.width()).clamp(0.0, 1.0) * total as f32).round() as usize;
+        st.ui.replay_playing = false;
+    }
+    let done = if total == 0 { 0.0 } else { st.ui.replay_at.min(total) as f32 / total as f32 };
+    let track = Rect::from_center_size(r.center(), Vec2::new(r.width(), 6.0));
+    ui.painter().rect_filled(track, CornerRadius::same(3), theme::panel_alt());
+    ui.painter().rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * done, 6.0)), CornerRadius::same(3), theme::accent());
+    ui.painter().circle_filled(Pos2::new(track.min.x + track.width() * done, r.center().y), 9.0, Color32::WHITE);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(if st.ui.replay_playing { "Pause" } else { "Play" }).clicked() {
+            toggle_replay(st);
+        }
+        if ui.button("Restart").clicked() {
+            st.ui.replay_at = 0;
+            st.ui.replay_playing = true;
+        }
+        for speed in [1, 2, 4, 8] {
+            ui.selectable_value(&mut st.ui.replay_speed, speed, format!("{speed}x"));
+        }
+        ui.label(format!("{}%  ({} / {total} steps)", (done * 100.0).round(), st.ui.replay_at.min(total)));
+        for (label, format) in [("Save MP4", "mp4"), ("Save GIF", "gif")] {
+            if ui.add_enabled(total > 0, egui::Button::new(label)).clicked() {
+                if let Some(v) = run(st, "draw_anim", json!({"action": "export_replay", "format": format})) {
+                    st.ui.say(format!("Saved {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+                }
+            }
+        }
+        if ui.button("Close").clicked() {
+            st.ui.replay_open = false;
+            st.ui.replay_playing = false;
+        }
+    });
+    if total == 0 {
+        ui.label("Draw something first; every stroke after opening the canvas is recorded.");
+    }
+    if st.replay.trimmed > 0 {
+        ui.label(format!("The first {} steps are merged into the start picture.", st.replay.trimmed));
+    }
+}
+
 fn layers_panel(st: &mut Studio, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new(format!("Layers: {} total, active #{}", st.doc.layers.len(), st.doc.active + 1)).size(13.0).color(theme::text_dim()));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let active = st.doc.active;
@@ -650,7 +1038,7 @@ fn layers_panel(st: &mut Studio, ui: &mut egui::Ui) {
             p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
         }
         ti::paint(p, Rect::from_center_size(eye.center(), Vec2::splat(20.0)), if l.visible { "eye" } else { "eye-off" }, if l.visible { theme::text() } else { theme::text_dim() });
-        p.text(Pos2::new(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, &l.name, FontId::proportional(14.0), if l.visible { theme::text() } else { theme::text_dim() });
+        p.text(Pos2::new(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, format!("{}. {}", i + 1, l.name), FontId::proportional(14.0), if l.visible { theme::text() } else { theme::text_dim() });
         let mut flags = String::new();
         if l.locked {
             flags.push('L');

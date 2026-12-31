@@ -12,10 +12,16 @@ use super::brush::{self, Brush, Kind, SPoint, Tip};
 use super::color::Rgba;
 use super::doc::{CompositeOpts, Drawing, IRect, Selection, Symmetry};
 use super::fill::{self, BucketOpts, GradientKind};
+use super::hand::{self, Hand};
 use super::filters::{self, Filter, FILTER_NAMES};
 use super::io::{self, Fit, Format};
 use super::raster;
 use super::reference::{self, Reference};
+use super::anim::{Ease, Fx, FxKind, Pose, Renderer, CAMERA, GRID, MAX_FRAMES};
+use super::cut;
+use super::lettering;
+use super::gif;
+use super::mp4;
 use super::select::{self, Mode};
 use super::transform::{self, Affine};
 use super::{access, b64, viewfx, Clip, Studio};
@@ -26,7 +32,8 @@ const MAX_STROKES: usize = 500;
 const MAX_POINTS: usize = 100_000;
 const MAX_SHAPES: usize = 500;
 
-pub const TOOL_NAMES: [&str; 14] = [
+pub const TOOL_NAMES: [&str; 15] = [
+    "draw_anim",
     "draw_info",
     "draw_view",
     "draw_canvas",
@@ -49,11 +56,13 @@ pub fn call(st: &mut Studio, tool: &str, a: &J) -> R<Vec<J>> {
     }
     let reads = matches!(tool, "draw_info" | "draw_view");
     if !reads {
+        st.replay.sync(&st.doc, st.doc_epoch);
         st.doc.begin_group();
     }
     let r = dispatch(st, tool, a);
     if !reads {
         st.doc.end_group();
+        st.replay.sync(&st.doc, st.doc_epoch);
     }
     r
 }
@@ -61,6 +70,7 @@ pub fn call(st: &mut Studio, tool: &str, a: &J) -> R<Vec<J>> {
 fn dispatch(st: &mut Studio, tool: &str, a: &J) -> R<Vec<J>> {
     match tool {
         "draw_info" => info(st, a),
+        "draw_anim" => anim_tool(st, a),
         "draw_view" => view(st, a),
         "draw_canvas" => canvas(st, a),
         "draw_layer" => layer(st, a),
@@ -328,7 +338,7 @@ fn layers_json(st: &Studio) -> J {
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                json!({"index": i, "id": l.id, "name": l.name, "visible": l.visible, "opacity": l.opacity, "blend": l.blend.name(),
+                json!({"number": i + 1, "index": i, "id": l.id, "name": l.name, "visible": l.visible, "opacity": l.opacity, "blend": l.blend.name(),
                        "locked": l.locked, "alpha_lock": l.alpha_lock, "clip": l.clip, "active": i == st.doc.active})
             })
             .collect(),
@@ -359,8 +369,10 @@ fn info(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let d = &st.doc;
     let mut v = json!({
         "canvas": {"width": d.w, "height": d.h, "paper": d.paper.map(|p| p.to_hex()), "coordinates": "pixels, origin top-left, x right, y down"},
+        "layer_count": d.layers.len(),
         "layers": layers_json(st),
         "active_layer": d.active,
+        "replay_steps": st.replay.steps(),
         "selection": selection_json(st),
         "symmetry": d.symmetry.name(),
         "brush": brush_json(&st.brush),
@@ -779,6 +791,19 @@ fn apply_with_saved(b: &mut Brush, saved: &[Brush], a: &J) -> R<()> {
     }
 }
 
+/// `format`, or the path's ending; GIF when neither says.
+fn wants_mp4(a: &J) -> R<bool> {
+    let format = string(a, "format").map(str::to_ascii_lowercase).unwrap_or_else(|| {
+        let mp4 = string(a, "path").is_some_and(|p| p.to_ascii_lowercase().ends_with(".mp4"));
+        if mp4 { "mp4" } else { "gif" }.into()
+    });
+    match format.as_str() {
+        "mp4" => Ok(true),
+        "gif" => Ok(false),
+        _ => Err("format is gif or mp4.".into()),
+    }
+}
+
 fn anchor_arg(a: &J) -> (f32, f32) {
     match a.get("anchor") {
         Some(J::String(s)) => match s.as_str() {
@@ -797,6 +822,29 @@ fn anchor_arg(a: &J) -> (f32, f32) {
     }
 }
 
+/// Writes a copy of the template .ipv ("template", else the .ipv that was
+/// opened) carrying the drawing's layers. The template is never overwritten.
+fn save_ipv(st: &mut Studio, a: &J, path: &str) -> R<Vec<J>> {
+    let template = string(a, "template")
+        .map(String::from)
+        .or_else(|| st.file.clone().filter(|p| p.to_ascii_lowercase().ends_with(".ipv")))
+        .ok_or("Saving .ipv needs a \"template\": an existing .ipv with the same canvas size and layers (or open one first).")?;
+    if a.get("layer").is_some() {
+        return Err("An .ipv export always holds every layer.".into());
+    }
+    let template = access::resolve_read(&template, &Studio::default_dir(), &st.grants)?;
+    let target = access::resolve_write(path, &Studio::default_dir(), &st.grants)?;
+    if std::fs::canonicalize(&target).is_ok_and(|t| t == template) {
+        return Err("Save the .ipv under a new name; the original is not overwritten.".into());
+    }
+    let old = std::fs::read(&template).map_err(|e| format!("{}: {e}", template.display()))?;
+    let bytes = io::export_ipv(&st.doc, &old)?;
+    access::write_atomic(&target, &bytes)?;
+    let target = target.to_string_lossy().into_owned();
+    Ok(text(json!({"ok": true, "path": target, "format": "ipv", "bytes": bytes.len(), "shared_path": publish(&target),
+        "note": "Experimental: not yet tried in ibisPaint. Keep the original file."})))
+}
+
 fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let action = string(a, "action").unwrap_or("info");
     match action {
@@ -810,13 +858,13 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
             Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "note": "A new drawing; the previous one and its undo history are gone."})))
         }
         "open" => {
-            let (bytes, hint, resolved) = bytes_arg(st, a)?.ok_or("Give \"path\" (a .rsd, .png or .jpg file in the drawings folder) or \"data\" (base64).")?;
-            let d = io::load_from_bytes(&bytes, hint)?;
+            let (bytes, hint, resolved) = bytes_arg(st, a)?.ok_or("Give \"path\" (a .rsd, .psd, .png, .jpg or .ipv file in the drawings folder) or \"data\" (base64).")?;
+            let (d, notes) = io::load_with_notes(&bytes, hint)?;
             drop(bytes);
             let (w, h, n) = (d.w, d.h, d.layers.len());
             st.replace_doc(d);
             st.file = resolved;
-            Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "layers": n})))
+            Ok(text(json!({"ok": true, "canvas": {"width": w, "height": h}, "layers": n, "import_notes": notes})))
         }
         "save" => {
             let path = match string(a, "path") {
@@ -827,10 +875,14 @@ fn canvas(st: &mut Studio, a: &J) -> R<Vec<J>> {
                     Studio::default_dir().join(format!("drawing-{t}.{ext}")).to_string_lossy().into_owned()
                 }
             };
-            let fmt = string(a, "format").map(|f| Format::from_name(f).ok_or("format is png, jpg or rsd.")).transpose()?;
+            let fmt = string(a, "format").map(|f| Format::from_name(f).ok_or("format is png, jpg, rsd, psd or ipv.")).transpose()?;
+            if fmt.or_else(|| Format::from_path(&path)) == Some(Format::Ipv) {
+                return save_ipv(st, a, &path);
+            }
             let only = layer_ref(st, a)?;
             let target = access::resolve_write(&path, &Studio::default_dir(), &st.grants)?.to_string_lossy().into_owned();
             let (fmt, bytes) = io::save_to_path(&st.doc, &target, fmt, &CompositeOpts { paper: boolean(a, "paper") != Some(false), only_layer: only })?;
+            // An opened .ipv stays the template for .ipv export.
             if fmt == Format::Rsd {
                 st.file = Some(target.clone());
             }
@@ -928,13 +980,51 @@ fn layer(st: &mut Studio, a: &J) -> R<Vec<J>> {
         "merge_down" => st.doc.merge_down(t)?,
         "flatten" => st.doc.flatten()?,
         "set" => apply_layer_props(st, t, a)?,
+        "stages" => add_stages(st, a)?,
         "clear" => {
             st.doc.active = t;
             fill::clear(&mut st.doc)?;
         }
-        other => return Err(format!("Unknown layer action \"{other}\". Use list, add, delete, duplicate, select, rename, move, merge_down, flatten, set or clear.")),
+        other => return Err(format!("Unknown layer action \"{other}\". Use list, add, delete, duplicate, select, rename, move, merge_down, flatten, set, clear or stages.")),
     }
     Ok(text(json!({"ok": true, "layers": layers_json(st), "active_layer": st.doc.active})))
+}
+
+/// The layers of a painter's workflow, bottom to top:
+/// (skip key, layer name, blend, opacity, clipped to the flats).
+const STAGES: [(&str, &str, Blend, f32, bool); 7] = [
+    ("flats", "Flats", Blend::Normal, 1.0, false),
+    ("shadows", "Shadows", Blend::Multiply, 0.8, true),
+    ("highlights", "Highlights", Blend::Screen, 0.8, true),
+    ("construction", "Construction", Blend::Normal, 0.35, false),
+    ("sketch", "Rough sketch", Blend::Normal, 0.6, false),
+    ("lineart", "Line art", Blend::Normal, 1.0, false),
+    ("details", "Details", Blend::Normal, 1.0, false),
+];
+
+/// Adds the workflow layers above what is there, except those named in "skip"
+/// and those that already exist. The first sketching layer becomes active.
+fn add_stages(st: &mut Studio, a: &J) -> R<()> {
+    let skip: Vec<&str> = a.get("skip").and_then(J::as_array).map(|v| v.iter().filter_map(J::as_str).collect()).unwrap_or_default();
+    if let Some(bad) = skip.iter().find(|s| !STAGES.iter().any(|t| t.0 == **s)) {
+        return Err(format!("Unknown stage \"{bad}\". Stages: {}.", STAGES.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")));
+    }
+    let wanted: Vec<_> = STAGES.iter().filter(|t| !skip.contains(&t.0) && !st.doc.layers.iter().any(|l| l.name == t.1)).collect();
+    let has_flats = !skip.contains(&"flats");
+    for &&(_, name, blend, opacity, clip) in &wanted {
+        let at = st.doc.layers.len();
+        let i = st.doc.add_layer(Some(name), Some(at))?;
+        st.doc.set_layer_props(i, |p| {
+            p.blend = blend;
+            p.opacity = opacity;
+            p.clip = clip && has_flats;
+        })?;
+    }
+    let first = ["Construction", "Rough sketch", "Line art"];
+    if let Some(i) = first.iter().find_map(|n| st.doc.layers.iter().position(|l| l.name == *n)) {
+        st.doc.active = i;
+    }
+    Ok(())
 }
 
 fn apply_layer_props(st: &mut Studio, i: usize, a: &J) -> R<()> {
@@ -967,6 +1057,341 @@ fn apply_layer_props(st: &mut Studio, i: usize, a: &J) -> R<()> {
             p.name = n;
         }
     })
+}
+
+// ── draw_anim ────────────────────────────────────────────────────────────────
+
+/// The layer named by `v` (index, name or null) as (index, id).
+fn anim_layer(st: &Studio, v: &J) -> R<(usize, u32)> {
+    let i = layer_ref(st, &json!({"layer": v}))?.unwrap_or(st.doc.active);
+    let l = st.doc.layers.get(i).ok_or("No such layer.")?;
+    Ok((i, l.id))
+}
+
+fn frame_arg(st: &Studio, a: &J) -> R<u32> {
+    let f = int(a, "frame").ok_or("\"frame\" is required (0 is the first).")?;
+    if f < 0 || f >= st.doc.anim.frames as i64 {
+        return Err(format!("frame is 0 to {}; raise \"frames\" with action settings first.", st.doc.anim.frames - 1));
+    }
+    Ok(f as u32)
+}
+
+/// The track an action is about: a layer, or "camera".
+fn anim_target(st: &Studio, a: &J) -> R<u32> {
+    if a["layer"].as_str() == Some("camera") {
+        return Ok(CAMERA);
+    }
+    Ok(anim_layer(st, &a["layer"])?.1)
+}
+
+/// Values that are not given keep what the layer has on that frame now.
+fn set_key(st: &mut Studio, a: &J) -> R<()> {
+    let id = anim_target(st, a)?;
+    let frame = frame_arg(st, a)?;
+    let mut p: Pose = st.doc.anim.pose(id, frame);
+    p.x = num(a, "x").unwrap_or(p.x);
+    p.y = num(a, "y").unwrap_or(p.y);
+    p.rotate = num(a, "rotate").unwrap_or(p.rotate);
+    p.scale_x = num(a, "scale_x").or_else(|| num(a, "scale")).unwrap_or(p.scale_x);
+    p.scale_y = num(a, "scale_y").or_else(|| num(a, "scale")).unwrap_or(p.scale_y);
+    p.opacity = num(a, "opacity").unwrap_or(p.opacity);
+    p.bend = num(a, "bend").unwrap_or(p.bend);
+    if let Some(e) = string(a, "ease") {
+        p.ease = Ease::from_name(e).ok_or("ease is linear, ease_in, ease_out, ease_in_out or hold.")?;
+    }
+    st.doc.anim.tracks.entry(id).or_default().keys.insert(frame, p.clamped());
+    Ok(())
+}
+
+fn anim_info(st: &Studio) -> J {
+    let d = &st.doc;
+    let layers: Vec<J> = d
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let t = d.anim.tracks.get(&l.id);
+            let keys: Vec<J> = t
+                .map(|t| t.keys.iter().map(|(f, p)| json!({"frame": f, "x": r1(p.x), "y": r1(p.y), "rotate": r1(p.rotate), "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "bend": r1(p.bend), "ease": p.ease.name()})).collect())
+                .unwrap_or_default();
+            json!({"index": i, "number": i + 1, "name": l.name, "warp_frames": t.map(|t| t.warps.keys().copied().collect::<Vec<_>>()).unwrap_or_default(), "parent": t.and_then(|t| t.parent).and_then(|id| d.layer_index(id)), "pivot": t.and_then(|t| t.pivot).map(|p| [p.0, p.1]), "keys": keys})
+        })
+        .collect();
+    json!({"ok": true, "frames": d.anim.frames, "fps": d.anim.fps, "seconds": r1(d.anim.frames as f32 / d.anim.fps as f32), "layer_count": d.layers.len(), "layers": layers,
+           "camera_keys": d.anim.tracks.get(&CAMERA).map(|t| t.keys.keys().copied().collect::<Vec<_>>()).unwrap_or_default(),
+           "effects": d.anim.effects.iter().enumerate().map(|(i, e)| json!({"number": i + 1, "type": e.kind.name(), "start": e.start, "end": e.end, "strength": e.strength})).collect::<Vec<_>>()})
+}
+
+/// Frame `n` as opaque RGBA (transparent paper shows white).
+fn solid_frame(d: &Drawing, r: &Renderer, n: u32) -> Vec<u8> {
+    let mut px = r.frame(d, n);
+    for p in px.chunks_exact_mut(4) {
+        let white = 255 - p[3];
+        for c in &mut p[..3] {
+            *c = c.saturating_add(white);
+        }
+        p[3] = 255;
+    }
+    px
+}
+
+/// Sets warp control points on one frame; points not named keep their place.
+fn anim_warp(st: &mut Studio, a: &J) -> R<()> {
+    let (_, id) = anim_layer(st, &a["layer"])?;
+    let frame = frame_arg(st, a)?;
+    let list = a["points"].as_array().filter(|l| !l.is_empty() && l.len() <= GRID * GRID).ok_or("\"points\" is a list of {col, row, dx, dy} with col and row 0 to 3.")?;
+    let mut warp = st.doc.anim.warp(id, frame);
+    for p in list {
+        let cell = |k: &str| int(p, k).filter(|v| (0..GRID as i64).contains(v)).ok_or("col and row are 0 to 3.");
+        let k = cell("row")? as usize * GRID + cell("col")? as usize;
+        warp[k] = (num(p, "dx").unwrap_or(warp[k].0).clamp(-4096.0, 4096.0), num(p, "dy").unwrap_or(warp[k].1).clamp(-4096.0, 4096.0));
+    }
+    st.doc.anim.tracks.entry(id).or_default().warps.insert(frame, warp);
+    Ok(())
+}
+
+/// Paints words as brush strokes on a new layer.
+fn anim_text(st: &mut Studio, a: &J) -> R<()> {
+    let words: String = string(a, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or("\"text\" is required.")?.chars().take(80).collect();
+    let size = num(a, "size").unwrap_or(st.doc.h as f32 / 12.0).clamp(6.0, 2000.0);
+    let (x, y) = (num(a, "x").unwrap_or(st.doc.w as f32 * 0.06), num(a, "y").unwrap_or(st.doc.h as f32 * 0.08));
+    let color = color_arg(a, "color")?.unwrap_or(st.color);
+    let paths = lettering::paths(&words, x, y, size);
+    if paths.is_empty() {
+        return Err("Only letters A-Z, digits and ! ? . - can be lettered.".into());
+    }
+    let mut b = brush::find_preset("G-Pen").unwrap_or_default();
+    b.size = (size * 0.17).clamp(1.0, 1000.0);
+    b.pressure_size = 0.2;
+    b.taper_start = 0.0;
+    b.taper_end = 0.0;
+    let name = string(a, "name").map(String::from).unwrap_or_else(|| format!("Text {words}").chars().take(40).collect());
+    st.doc.add_layer(Some(&name), Some(st.doc.layers.len()))?;
+    let hand = Hand { wobble: size / 90.0, pressure: 0.2, passes: 1, seed: 7 }.clamped();
+    for (n, path) in paths.iter().enumerate() {
+        let pts: Vec<SPoint> = path.iter().map(|p| SPoint::new(p.0, p.1, 1.0)).collect();
+        let pts = hand::pass(&pts, &hand, n as u32, 0, false);
+        let r = brush::render_stroke(&mut st.doc, &b, color, &pts, false, false)?;
+        st.replay.record(&st.doc, r);
+    }
+    Ok(())
+}
+
+fn anim_effect(st: &mut Studio, a: &J) -> R<()> {
+    let kind = string(a, "type").and_then(FxKind::from_name).ok_or("type is glitch, blur, shake, flash or fade.")?;
+    let last = st.doc.anim.frames - 1;
+    let start = int(a, "start").unwrap_or(0).clamp(0, last as i64) as u32;
+    let end = int(a, "end").unwrap_or(start as i64 + 3).clamp(start as i64, last as i64) as u32;
+    let strength = match kind {
+        FxKind::Flash | FxKind::Fade => num(a, "strength").unwrap_or(1.0).clamp(0.0, 1.0),
+        _ => num(a, "strength").unwrap_or(8.0).clamp(0.0, 256.0),
+    };
+    if st.doc.anim.effects.len() >= 100 {
+        return Err("100 effects is the limit.".into());
+    }
+    st.doc.anim.effects.push(Fx { kind, start, end, strength });
+    Ok(())
+}
+
+fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
+    let action = string(a, "action").unwrap_or("info");
+    match action {
+        "info" => return Ok(text(anim_info(st))),
+        "view" => {
+            let r = Renderer::new(&st.doc, int(a, "max_size").unwrap_or(512).clamp(64, 1024) as usize);
+            // One frame, or a sheet of evenly spaced frames, left to right.
+            let list: Vec<u32> = match int(a, "frame") {
+                Some(_) => vec![frame_arg(st, a)?],
+                None => {
+                    let n = int(a, "count").unwrap_or(4).clamp(2, 8) as u32;
+                    (0..n).map(|i| i * (st.doc.anim.frames - 1) / (n - 1)).collect()
+                }
+            };
+            let wide = r.w * list.len();
+            let mut sheet = vec![255u8; wide * r.h * 4];
+            for (k, f) in list.iter().enumerate() {
+                let px = r.frame(&st.doc, *f);
+                for y in 0..r.h {
+                    for x in 0..r.w {
+                        let s = &px[(y * r.w + x) * 4..][..4];
+                        let o = (y * wide + k * r.w + x) * 4;
+                        for c in 0..3 {
+                            sheet[o + c] = s[c].saturating_add(255 - s[3]);
+                        }
+                    }
+                }
+            }
+            let png = io::encode_png(&sheet, wide, r.h)?;
+            let mut out = text(json!({"ok": true, "frames_shown": list, "order": "left to right"}));
+            out.push(json!({"type": "image", "data": b64::encode(&png), "mimeType": "image/png"}));
+            return Ok(out);
+        }
+        // Numbered PNG frames, for a video editor that adds the music.
+        "export_frames" => {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let r = Renderer::new(&st.doc, int(a, "max_size").unwrap_or(1080).clamp(64, 2048) as usize);
+            let mut folder = String::new();
+            for n in 0..st.doc.anim.frames {
+                let path = Studio::default_dir().join(format!("frames-{t}")).join(format!("frame-{:04}.png", n + 1));
+                let target = access::resolve_write(&path.to_string_lossy(), &Studio::default_dir(), &st.grants)?;
+                access::write_atomic(&target, &io::encode_png_fast(&solid_frame(&st.doc, &r, n), r.w, r.h)?)?;
+                publish(&target.to_string_lossy());
+                folder = target.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            }
+            return Ok(text(json!({"ok": true, "folder": folder, "frames": st.doc.anim.frames, "fps": st.doc.anim.fps, "width": r.w, "height": r.h})));
+        }
+        // The drawing process as a looping GIF, the finished picture held at the end.
+        "export_replay" => {
+            st.replay.sync(&st.doc, st.doc_epoch);
+            if st.replay.steps() == 0 {
+                return Err("Nothing has been drawn since this canvas was opened.".into());
+            }
+            let mp4 = wants_mp4(a)?;
+            let ext = if mp4 { "mp4" } else { "gif" };
+            let seconds = num(a, "seconds").unwrap_or(15.0).clamp(2.0, 60.0);
+            let mut steps = st.replay.timeline((seconds * 20.0).min(400.0) as usize);
+            let fps = ((steps.len() as f32 / seconds).round() as u32).clamp(1, 25);
+            steps.extend(std::iter::repeat_n(st.replay.steps(), fps as usize * 2));
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let path = string(a, "path").map(String::from).unwrap_or_else(|| Studio::default_dir().join(format!("replay-{t}.{ext}")).to_string_lossy().into_owned());
+            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &[ext])?;
+            let replay = &st.replay;
+            let (mut buf, mut at) = (replay.frame(0), 0);
+            let frame = |i: u32| {
+                let to = steps[i as usize];
+                if to < at {
+                    (buf, at) = (replay.frame(to), to);
+                }
+                replay.advance(&mut buf, at, to);
+                at = to;
+                let mut px = buf.clone();
+                for p in px.chunks_exact_mut(4) {
+                    let white = 255 - p[3];
+                    for c in &mut p[..3] {
+                        *c = c.saturating_add(white);
+                    }
+                    p[3] = 255;
+                }
+                px
+            };
+            if mp4 {
+                mp4::export(&target, replay.w, replay.h, steps.len() as u32, fps, frame)?;
+            } else {
+                access::write_atomic(&target, &gif::encode(replay.w, replay.h, steps.len() as u32, frame, fps)?)?;
+            }
+            let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+            let target = target.to_string_lossy().into_owned();
+            return Ok(text(json!({"ok": true, "path": target, "frames": steps.len(), "fps": fps, "bytes": bytes, "shared_path": publish(&target)})));
+        }
+        "export" => {
+            let mp4 = wants_mp4(a)?;
+            let ext = if mp4 { "mp4" } else { "gif" };
+            let path = match string(a, "path") {
+                Some(p) => p.to_string(),
+                None => {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    Studio::default_dir().join(format!("animation-{t}.{ext}")).to_string_lossy().into_owned()
+                }
+            };
+            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &[ext])?;
+            let (side, most) = if mp4 { (1080, 1920) } else { (600, 1024) };
+            let r = Renderer::new(&st.doc, int(a, "max_size").unwrap_or(side).clamp(64, most) as usize);
+            let count = st.doc.anim.frames;
+            if !mp4 && r.w * r.h * count as usize > 200_000_000 {
+                return Err("That GIF is too large; lower max_size or frames.".into());
+            }
+            let fps = st.doc.anim.fps;
+            if mp4 {
+                // A video does not loop by itself, so a short animation is repeated to about 5 s.
+                let loops = int(a, "loops").map(|n| n.clamp(1, 20) as u32).unwrap_or_else(|| (fps * 5).div_ceil(count.max(1)).clamp(1, 20));
+                mp4::export(&target, r.w, r.h, count * loops, fps, |n| solid_frame(&st.doc, &r, n % count))?;
+            } else {
+                access::write_atomic(&target, &gif::encode(r.w, r.h, count, |n| solid_frame(&st.doc, &r, n), fps)?)?;
+            }
+            let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+            let target = target.to_string_lossy().into_owned();
+            return Ok(text(json!({"ok": true, "path": target, "width": r.w, "height": r.h, "frames": count, "bytes": bytes, "shared_path": publish(&target)})));
+        }
+        "settings" => {
+            if let Some(n) = int(a, "frames") {
+                st.doc.anim.frames = n.clamp(1, MAX_FRAMES as i64) as u32;
+            }
+            if let Some(n) = int(a, "fps") {
+                st.doc.anim.fps = n.clamp(1, 50) as u32;
+            }
+        }
+        "key" => match a.get("keys").and_then(J::as_array) {
+            Some(list) => {
+                if list.is_empty() || list.len() > 500 {
+                    return Err("Give 1 to 500 keys per call.".into());
+                }
+                // All or nothing.
+                let before = st.doc.anim.clone();
+                for (n, k) in list.iter().enumerate() {
+                    if let Err(e) = set_key(st, k) {
+                        st.doc.anim = before;
+                        return Err(format!("key {n}: {e}"));
+                    }
+                }
+            }
+            None => set_key(st, a)?,
+        },
+        "text" => anim_text(st, a)?,
+        "warp" => anim_warp(st, a)?,
+        "delete_warp" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let t = st.doc.anim.tracks.get_mut(&id).ok_or("That layer has no warp.")?;
+            match int(a, "frame") {
+                Some(f) => {
+                    t.warps.remove(&(f.max(0) as u32)).ok_or("There is no warp on that frame.")?;
+                }
+                None => t.warps.clear(),
+            }
+        }
+        "effect" => anim_effect(st, a)?,
+        "delete_effect" => {
+            let n = int(a, "number").filter(|n| *n >= 1 && *n as usize <= st.doc.anim.effects.len()).ok_or("\"number\" is the effect's number from info.")?;
+            st.doc.anim.effects.remove(n as usize - 1);
+        }
+        "delete_key" => {
+            let id = anim_target(st, a)?;
+            let t = st.doc.anim.tracks.get_mut(&id).ok_or("That layer has no keys.")?;
+            match int(a, "frame") {
+                Some(f) => {
+                    t.keys.remove(&(f.max(0) as u32)).ok_or("There is no key on that frame.")?;
+                }
+                None => t.keys.clear(),
+            }
+        }
+        "pivot" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let p = num(a, "x").zip(num(a, "y"));
+            st.doc.anim.tracks.entry(id).or_default().pivot = p;
+        }
+        "parent" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let parent = match a.get("parent").filter(|v| !v.is_null()) {
+                Some(v) => Some(anim_layer(st, v)?.1),
+                None => None,
+            };
+            if parent.is_some_and(|p| st.doc.anim.would_loop(id, p)) {
+                return Err("A layer cannot follow itself or one of its own children.".into());
+            }
+            st.doc.anim.tracks.entry(id).or_default().parent = parent;
+        }
+        "clear" => {
+            st.doc.anim.tracks.clear();
+            st.doc.anim.effects.clear();
+        }
+        other => return Err(format!("Unknown animation action \"{other}\". Use info, settings, key, delete_key, pivot, parent, effect, delete_effect, text, warp, delete_warp, clear, view, export, export_frames or export_replay.")),
+    }
+    // Marks the project as changed so it is saved.
+    let all = IRect::new(0, 0, st.doc.w as i32, st.doc.h as i32);
+    st.doc.bump(all);
+    if action != "text" {
+        st.doc.anim.rev += 1;
+    }
+    Ok(text(anim_info(st)))
 }
 
 // ── draw_brush / draw_color / draw_symmetry ──────────────────────────────────
@@ -1089,6 +1514,21 @@ fn symmetry_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
 
 // ── draw_stroke / draw_shape ─────────────────────────────────────────────────
 
+/// `hand: {wobble, pressure, passes, seed}`, or `true` for gentle defaults.
+fn hand_arg(v: Option<&J>) -> Option<Hand> {
+    let v = v?;
+    if v.as_bool() == Some(false) || v.is_null() {
+        return None;
+    }
+    let h = Hand {
+        wobble: num(v, "wobble").unwrap_or(1.5),
+        pressure: num(v, "pressure").unwrap_or(0.5),
+        passes: int(v, "passes").unwrap_or(1).max(1) as u32,
+        seed: int(v, "seed").unwrap_or(1) as u32,
+    };
+    Some(h.clamped())
+}
+
 fn stroke(st: &mut Studio, a: &J) -> R<Vec<J>> {
     use_layer(st, a)?;
     let list = a.get("strokes").and_then(J::as_array).ok_or("\"strokes\" (an array of {points: [[x,y],...]}) is required.")?;
@@ -1118,8 +1558,17 @@ fn stroke(st: &mut Studio, a: &J) -> R<Vec<J>> {
         apply_with_saved(&mut b, &st.custom, s).map_err(|e| format!("stroke {n}: {e}"))?;
         let c = color_arg(s, "color").map_err(|e| format!("stroke {n}: {e}"))?.unwrap_or(st.color);
         let smooth = boolean(s, "smooth").or_else(|| boolean(a, "smooth")).unwrap_or(true);
-        let r = brush::render_stroke(&mut st.doc, &b, c, &pts, smooth, false).map_err(|e| format!("stroke {n}: {e}"))?;
-        dirty = dirty.union(r);
+        let hand = hand_arg(s.get("hand").or_else(|| a.get("hand")));
+        let passes = hand.map_or(1, |h| h.passes);
+        for k in 0..passes {
+            let path = match &hand {
+                Some(h) => hand::pass(&pts, h, n as u32, k, smooth),
+                None => pts.clone(),
+            };
+            let r = brush::render_stroke(&mut st.doc, &b, c, &path, smooth, false).map_err(|e| format!("stroke {n}: {e}"))?;
+            st.replay.record(&st.doc, r);
+            dirty = dirty.union(r);
+        }
     }
     done(st, dirty, json!({"strokes": list.len(), "points": total}))
 }
@@ -1431,6 +1880,18 @@ fn edit_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             }
             let (u, r) = st.doc.history_depth();
             Ok(text(json!({"ok": true, "steps": n, "history": {"undo": u, "redo": r}})))
+        }
+        "cut_to_layer" => {
+            use_layer(st, a)?;
+            let from = st.doc.active;
+            let name = string(a, "name").map(String::from).unwrap_or_else(|| format!("{} part", st.doc.layers[from].name));
+            let patch = a["patch"].as_bool().unwrap_or(true);
+            let grow = int(a, "grow").unwrap_or(2).clamp(0, 12) as usize;
+            let index = cut::cut_to_layer(&mut st.doc, from, &name, patch, grow)?;
+            st.doc.selection = None;
+            let all = IRect::new(0, 0, st.doc.w as i32, st.doc.h as i32);
+            st.doc.bump(all);
+            Ok(text(json!({"ok": true, "layer": index, "name": name, "patched": patch})))
         }
         "copy" | "cut" => {
             use_layer(st, a)?;
@@ -1744,7 +2205,7 @@ mod tests {
         let _ = call(&mut s, "draw_view", &json!({}));
         assert!(!s.doc.can_undo());
         assert!(call(&mut s, "draw_nothing", &json!({})).is_err());
-        assert_eq!(TOOL_NAMES.len(), 14);
+        assert_eq!(TOOL_NAMES.len(), 15);
     }
 
     // ── reference workflow ───────────────────────────────────────────────────
@@ -1921,5 +2382,21 @@ mod tests {
                 assert_eq!(&g[0..3], &w[0..3], "target {target}");
             }
         }
+    }
+
+    #[test]
+    fn workflow_stage_layers_and_hand_drawn_strokes() {
+        let mut s = Studio::default();
+        run(&mut s, "draw_layer", json!({"action": "stages", "skip": ["details"]}));
+        let names: Vec<String> = s.doc.layers.iter().map(|l| l.name.clone()).collect();
+        assert!(names.ends_with(&["Flats", "Shadows", "Highlights", "Construction", "Rough sketch", "Line art"].map(String::from)));
+        assert_eq!(s.doc.layers[s.doc.active].name, "Construction");
+        let n = s.doc.layers.len();
+        run(&mut s, "draw_layer", json!({"action": "stages", "skip": ["details"]}));
+        assert_eq!(s.doc.layers.len(), n, "running it twice adds nothing");
+        assert!(fails(&mut s, "draw_layer", json!({"action": "stages", "skip": ["ink"]})).contains("Stages:"));
+        run(&mut s, "draw_stroke", json!({"hand": {"passes": 3, "wobble": 4}, "strokes": [{"points": [[100, 100], [600, 300]]}]}));
+        assert!(s.doc.layers[s.doc.active].px.iter().skip(3).step_by(4).any(|&a| a > 0));
+        assert!(fails(&mut s, "draw_canvas", json!({"action": "save", "path": "art.ipv"})).contains("template"));
     }
 }

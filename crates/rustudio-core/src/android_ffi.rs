@@ -540,6 +540,46 @@ pub fn share_text(title: &str, text: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Joins the PNG frames in `frames_dir` into an MP4 with the phone's encoder.
+/// Blocks until the file is written.
+pub fn encode_mp4(frames_dir: &str, out: &str, fps: u32) -> Result<(), String> {
+    let reply = with_activity(|env, act, cls| unsafe {
+        let (Some(get_mid), Some(call)) = ((**env).GetMethodID, (**env).CallObjectMethod) else {
+            return None;
+        };
+        let mid = get_mid(
+            env,
+            cls,
+            c"encodeMp4".as_ptr(),
+            c"(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;".as_ptr(),
+        );
+        if mid.is_null() || clear_exc(env) {
+            return None;
+        }
+        let jd = new_jstring(env, frames_dir);
+        let jo = new_jstring(env, out);
+        let reply = if !jd.is_null() && !jo.is_null() {
+            let r = call(env, act, mid, jd, jo, fps as jint);
+            if clear_exc(env) {
+                None
+            } else {
+                take_jstring(env, r as jstring)
+            }
+        } else {
+            None
+        };
+        delete_local_ref(env, jd);
+        delete_local_ref(env, jo);
+        reply
+    })
+    .flatten();
+    match reply.as_deref() {
+        Some("ok") => Ok(()),
+        Some(why) => Err(why.to_string()),
+        None => Err("Could not reach the phone's video encoder.".into()),
+    }
+}
+
 pub fn open_url(url: &str) {
     call_void_str("openUrl", url);
 }

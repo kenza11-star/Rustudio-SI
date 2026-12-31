@@ -8,6 +8,10 @@
 //! workspace screen. Both change one `Studio`, held by the editor.
 
 pub mod access;
+pub mod anim;
+pub mod gif;
+pub mod lettering;
+pub mod mp4;
 pub mod api;
 pub mod b64;
 #[cfg(test)]
@@ -15,13 +19,18 @@ mod bench;
 pub mod blend;
 pub mod brush;
 pub mod color;
+pub mod cut;
 pub mod doc;
 pub mod fill;
 pub mod filters;
+pub mod hand;
 pub mod io;
+pub mod ipv;
 pub mod persist;
+pub mod psd;
 pub mod raster;
 pub mod reference;
+pub mod replay;
 pub mod select;
 pub mod tiles;
 pub mod transform;
@@ -65,6 +74,8 @@ pub struct Studio {
     /// Folders the person picked on screen this session; MCP file tools may use them too.
     pub grants: Vec<std::path::PathBuf>,
     pub persist: persist::Persist,
+    /// How the picture was made, step by step.
+    pub replay: replay::Replay,
 }
 
 impl Default for Studio {
@@ -85,6 +96,7 @@ impl Default for Studio {
             doc_epoch: 0,
             grants: Vec::new(),
             persist: persist::Persist::default(),
+            replay: replay::Replay::default(),
         }
     }
 }

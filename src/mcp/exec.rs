@@ -142,7 +142,11 @@ impl Editor {
             "file_sync_detach" => self.file_sync_mcp_detach(a).map(|j| ToolResult::json(&j).into()),
             // Drawing Studio: the draw_* tools run on the editor's Studio (src/drawing/api.rs).
             // Agents paint with brushes; geometric shapes only when the person asked for them.
-            "draw_shape" if a["person_asked_for_shapes"] != true => Err("Geometric shapes are off for drawing. Paint with draw_stroke (sketch, lineart, color, shading). Only if the person explicitly asked for a geometric shape or diagram, pass person_asked_for_shapes: true.".into()),
+            "draw_shape" => Err("Agents cannot place geometric shapes. Draw with draw_stroke, stroke by stroke, the way a person draws by hand.".into()),
+            "draw_stroke" => {
+                let a = hand_drawn(a, self.drawing.doc.version);
+                crate::drawing::api::call(&mut self.drawing, "draw_stroke", &a).map(|content| ToolResult { content, is_error: false }.into())
+            }
             t if t.starts_with("draw_") => crate::drawing::api::call(&mut self.drawing, t, a).map(|content| ToolResult { content, is_error: false }.into()),
             // Motion X: the motion_* tools run on the editor's Motion Studio (src/motion/api.rs).
             t if t.starts_with("motion_") => crate::motion::api::call(&mut self.motion, t, a).map(|content| ToolResult { content, is_error: false }.into()),
@@ -2219,6 +2223,24 @@ fn parse_asset_type(s: &str) -> R<(&'static str, crate::asset_manager::AssetKind
         "Animation" => Ok(("Animation", AssetKind::Animation)),
         other => Err(format!("Unsupported asset_type {other:?} (expected Decal, Image, Audio, Model, or Animation)")),
     }
+}
+
+/// Agent strokes get a slight hand wobble and uneven pressure unless the call
+/// says otherwise (`hand: false` turns it off). Erasers and blenders stay exact.
+fn hand_drawn(a: &serde_json::Value, version: u64) -> serde_json::Value {
+    let mut a = a.clone();
+    let seed = (version % 100_000) as u32 + 1;
+    let default_hand = serde_json::json!({"wobble": 1.0, "pressure": 0.35, "passes": 1, "seed": seed});
+    let top = a.get("hand").cloned();
+    if let Some(list) = a.get_mut("strokes").and_then(|v| v.as_array_mut()) {
+        for s in list.iter_mut().filter_map(|s| s.as_object_mut()) {
+            let exact = ["kind", "preset"].iter().any(|k| s.get(*k).and_then(|v| v.as_str()).is_some_and(|v| ["eraser", "smudge", "blur", "Eraser", "Soft Eraser", "Smudge", "Blender", "Blur"].contains(&v)));
+            if top.is_none() && !s.contains_key("hand") && !exact && s.get("eraser") != Some(&serde_json::Value::Bool(true)) {
+                s.insert("hand".into(), default_hand.clone());
+            }
+        }
+    }
+    a
 }
 
 #[cfg(test)]
