@@ -8,6 +8,8 @@
 //! workspace screen. Both change one `Studio`, held by the editor.
 
 pub mod access;
+pub mod anim;
+pub mod gif;
 pub mod api;
 pub mod b64;
 #[cfg(test)]

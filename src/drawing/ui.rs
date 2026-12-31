@@ -10,6 +10,7 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, 
 use rustudio_engine::{theme, ti};
 use serde_json::{json, Value as J};
 
+use super::anim::{Ease, Renderer, MAX_FRAMES};
 use super::brush::{self, Brush, Kind, SPoint, StrokeSession};
 use super::color::Rgba;
 use super::doc::{CompositeOpts, IRect, Symmetry};
@@ -149,6 +150,14 @@ pub struct UiState {
     pub want_reference_pick: bool,
     /// File > Open file was pressed; the editor opens the file dialog.
     pub want_open_pick: bool,
+    /// The timeline is open: the middle shows the animation, not the canvas.
+    pub timeline_open: bool,
+    anim_frame: u32,
+    anim_playing: bool,
+    anim_next: f64,
+    anim_cache: Option<((u64, u64), Renderer)>,
+    anim_tex: Option<egui::TextureHandle>,
+    anim_shown: Option<(u64, u64, u32)>,
     /// The replay window is open.
     pub replay_open: bool,
     replay_at: usize,
@@ -195,6 +204,13 @@ impl Default for UiState {
             delete_armed: None,
             want_reference_pick: false,
             want_open_pick: false,
+            timeline_open: false,
+            anim_frame: 0,
+            anim_playing: false,
+            anim_next: 0.0,
+            anim_cache: None,
+            anim_tex: None,
+            anim_shown: None,
             replay_open: false,
             replay_at: 0,
             replay_playing: false,
@@ -360,7 +376,20 @@ pub fn show(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str
         .show_separator_line(true)
         .show(ui, |ui| quick_bar(st, ui));
 
-    egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::same(0))).show(ui, |ui| canvas_view(st, ui));
+    if st.ui.timeline_open {
+        egui::Panel::bottom("dr_timeline")
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 6 }))
+            .show_separator_line(true)
+            .show(ui, |ui| timeline_panel(st, ui));
+    }
+
+    egui::CentralPanel::default().frame(Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::same(0))).show(ui, |ui| {
+        if st.ui.timeline_open {
+            animation_view(st, ui);
+        } else {
+            canvas_view(st, ui);
+        }
+    });
     // Strokes drawn by hand, undo and redo are recorded once the pointer is up.
     if !st.ui.press {
         st.replay.sync(&st.doc, st.doc_epoch);
@@ -436,6 +465,12 @@ fn top_bar(st: &mut Studio, ui: &mut egui::Ui, link: &Link, notice: Option<&str>
                 st.ui.panel_open = !st.ui.panel_open;
             }
             ui.menu_button("File", |ui| file_menu(st, ui));
+            if text_btn(ui, "Timeline", 76.0, 30.0, st.ui.timeline_open).clicked() {
+                cancel_stroke(st);
+                st.ui.press = false;
+                st.ui.timeline_open = !st.ui.timeline_open;
+                st.ui.anim_playing = false;
+            }
             if let Some(msg) = notice {
                 ui.label(egui::RichText::new(msg).size(12.0).color(theme::warn()));
             }
@@ -661,6 +696,119 @@ fn right_panel(st: &mut Studio, ui: &mut egui::Ui) {
         Panel::Color => color_panel(st, ui),
         Panel::Brush => brush_panel(st, ui),
     });
+}
+
+/// The frame the timeline is on, fitted into the middle of the screen.
+fn animation_view(st: &mut Studio, ui: &mut egui::Ui) {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let ctx = ui.ctx().clone();
+    let frames = st.doc.anim.frames;
+    let now = ctx.input(|i| i.time);
+    if st.ui.anim_playing {
+        let step = 1.0 / st.doc.anim.fps as f64;
+        if now >= st.ui.anim_next {
+            st.ui.anim_frame = (st.ui.anim_frame + 1) % frames;
+            st.ui.anim_next = now + step;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(step));
+    }
+    st.ui.anim_frame = st.ui.anim_frame.min(frames - 1);
+    let key = (st.doc_epoch, st.doc.version - st.doc.anim.rev);
+    if st.ui.anim_cache.as_ref().map(|c| c.0) != Some(key) {
+        st.ui.anim_cache = Some((key, Renderer::new(&st.doc, 640)));
+    }
+    let shown = (key.0, st.doc.version, st.ui.anim_frame);
+    let Some((_, renderer)) = &st.ui.anim_cache else { return };
+    if st.ui.anim_shown != Some(shown) {
+        let image = egui::ColorImage::from_rgba_premultiplied([renderer.w, renderer.h], &renderer.frame(&st.doc, st.ui.anim_frame));
+        st.ui.anim_tex = Some(ctx.load_texture("dr_anim", image, egui::TextureOptions::LINEAR));
+        st.ui.anim_shown = Some(shown);
+    }
+    if let Some(tex) = &st.ui.anim_tex {
+        let size = tex.size_vec2();
+        let k = (rect.width() / size.x).min(rect.height() / size.y) * 0.95;
+        let at = Rect::from_center_size(rect.center(), size * k);
+        ui.painter().image(tex.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+/// Playback, the key strip of the active layer, and its pose on this frame.
+/// Changing a value sets a key.
+fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
+    let (mut frames, mut fps) = (st.doc.anim.frames, st.doc.anim.fps);
+    let active = st.doc.active.min(st.doc.layers.len() - 1);
+    let (id, name) = (st.doc.layers[active].id, st.doc.layers[active].name.clone());
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(if st.ui.anim_playing { "Pause" } else { "Play" }).clicked() {
+            st.ui.anim_playing = !st.ui.anim_playing;
+        }
+        ui.label(format!("Frame {} / {}", st.ui.anim_frame + 1, frames));
+        ui.add(egui::DragValue::new(&mut frames).range(1..=MAX_FRAMES).suffix(" frames"));
+        ui.add(egui::DragValue::new(&mut fps).range(1..=50).suffix(" fps"));
+        if ui.button("Export GIF").clicked() {
+            if let Some(v) = run(st, "draw_anim", json!({"action": "export"})) {
+                st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+            }
+        }
+    });
+    if (frames, fps) != (st.doc.anim.frames, st.doc.anim.fps) {
+        run(st, "draw_anim", json!({"action": "settings", "frames": frames, "fps": fps}));
+    }
+
+    // Key strip: tap or drag to move in time; squares are keys.
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click_and_drag());
+    let step = r.width() / frames as f32;
+    if let Some(p) = resp.interact_pointer_pos() {
+        st.ui.anim_frame = (((p.x - r.min.x) / step).max(0.0) as u32).min(frames - 1);
+        st.ui.anim_playing = false;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(r, CornerRadius::same(6), theme::panel_alt());
+    let x = |f: u32| r.min.x + (f as f32 + 0.5) * step;
+    painter.rect_filled(Rect::from_center_size(Pos2::new(x(st.ui.anim_frame), r.center().y), Vec2::new(step.max(3.0), r.height())), CornerRadius::same(3), theme::select_bg());
+    if let Some(t) = st.doc.anim.tracks.get(&id) {
+        for f in t.keys.keys().filter(|f| **f < frames) {
+            painter.rect_filled(Rect::from_center_size(Pos2::new(x(*f), r.center().y), Vec2::splat(9.0)), CornerRadius::same(2), theme::accent());
+        }
+    }
+
+    let frame = st.ui.anim_frame;
+    let old = st.doc.anim.pose(id, frame);
+    let mut p = old;
+    let mut parent = st.doc.anim.tracks.get(&id).and_then(|t| t.parent).and_then(|i| st.doc.layer_index(i));
+    let old_parent = parent;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("{}. {}", active + 1, name)).strong());
+        ui.add(egui::DragValue::new(&mut p.x).prefix("X "));
+        ui.add(egui::DragValue::new(&mut p.y).prefix("Y "));
+        ui.add(egui::DragValue::new(&mut p.rotate).prefix("Turn "));
+        ui.add(egui::DragValue::new(&mut p.scale_x).speed(0.01).prefix("W "));
+        ui.add(egui::DragValue::new(&mut p.scale_y).speed(0.01).prefix("H "));
+        ui.add(egui::DragValue::new(&mut p.opacity).speed(0.01).range(0.0..=1.0).prefix("Opacity "));
+        egui::ComboBox::from_id_salt("dr_ease").selected_text(p.ease.name()).show_ui(ui, |ui| {
+            for e in Ease::ALL {
+                ui.selectable_value(&mut p.ease, e, e.name());
+            }
+        });
+        egui::ComboBox::from_id_salt("dr_parent").selected_text(parent.map_or("Follows: none".to_string(), |i| format!("Follows: {}", i + 1))).show_ui(ui, |ui| {
+            ui.selectable_value(&mut parent, None, "none");
+            for (i, l) in st.doc.layers.iter().enumerate().filter(|(i, _)| *i != active) {
+                ui.selectable_value(&mut parent, Some(i), format!("{}. {}", i + 1, l.name));
+            }
+        });
+        let add = ui.button("Add key").clicked();
+        if add || p != old {
+            run(st, "draw_anim", json!({"action": "key", "layer": active, "frame": frame, "x": p.x, "y": p.y, "rotate": p.rotate, "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "ease": p.ease.name()}));
+        }
+        let has = st.doc.anim.tracks.get(&id).is_some_and(|t| t.keys.contains_key(&frame));
+        if ui.add_enabled(has, egui::Button::new("Delete key")).clicked() {
+            run(st, "draw_anim", json!({"action": "delete_key", "layer": active, "frame": frame}));
+        }
+    });
+    if parent != old_parent {
+        run(st, "draw_anim", json!({"action": "parent", "layer": active, "parent": parent}));
+    }
 }
 
 /// Plays back how the picture was made.

@@ -17,6 +17,8 @@ use super::filters::{self, Filter, FILTER_NAMES};
 use super::io::{self, Fit, Format};
 use super::raster;
 use super::reference::{self, Reference};
+use super::anim::{Ease, Pose, Renderer, MAX_FRAMES};
+use super::gif;
 use super::select::{self, Mode};
 use super::transform::{self, Affine};
 use super::{access, b64, viewfx, Clip, Studio};
@@ -27,7 +29,8 @@ const MAX_STROKES: usize = 500;
 const MAX_POINTS: usize = 100_000;
 const MAX_SHAPES: usize = 500;
 
-pub const TOOL_NAMES: [&str; 14] = [
+pub const TOOL_NAMES: [&str; 15] = [
+    "draw_anim",
     "draw_info",
     "draw_view",
     "draw_canvas",
@@ -64,6 +67,7 @@ pub fn call(st: &mut Studio, tool: &str, a: &J) -> R<Vec<J>> {
 fn dispatch(st: &mut Studio, tool: &str, a: &J) -> R<Vec<J>> {
     match tool {
         "draw_info" => info(st, a),
+        "draw_anim" => anim_tool(st, a),
         "draw_view" => view(st, a),
         "draw_canvas" => canvas(st, a),
         "draw_layer" => layer(st, a),
@@ -1037,6 +1041,188 @@ fn apply_layer_props(st: &mut Studio, i: usize, a: &J) -> R<()> {
             p.name = n;
         }
     })
+}
+
+// ── draw_anim ────────────────────────────────────────────────────────────────
+
+/// The layer named by `v` (index, name or null) as (index, id).
+fn anim_layer(st: &Studio, v: &J) -> R<(usize, u32)> {
+    let i = layer_ref(st, &json!({"layer": v}))?.unwrap_or(st.doc.active);
+    let l = st.doc.layers.get(i).ok_or("No such layer.")?;
+    Ok((i, l.id))
+}
+
+fn frame_arg(st: &Studio, a: &J) -> R<u32> {
+    let f = int(a, "frame").ok_or("\"frame\" is required (0 is the first).")?;
+    if f < 0 || f >= st.doc.anim.frames as i64 {
+        return Err(format!("frame is 0 to {}; raise \"frames\" with action settings first.", st.doc.anim.frames - 1));
+    }
+    Ok(f as u32)
+}
+
+/// Values that are not given keep what the layer has on that frame now.
+fn set_key(st: &mut Studio, a: &J) -> R<()> {
+    let (_, id) = anim_layer(st, &a["layer"])?;
+    let frame = frame_arg(st, a)?;
+    let mut p: Pose = st.doc.anim.pose(id, frame);
+    p.x = num(a, "x").unwrap_or(p.x);
+    p.y = num(a, "y").unwrap_or(p.y);
+    p.rotate = num(a, "rotate").unwrap_or(p.rotate);
+    p.scale_x = num(a, "scale_x").or_else(|| num(a, "scale")).unwrap_or(p.scale_x);
+    p.scale_y = num(a, "scale_y").or_else(|| num(a, "scale")).unwrap_or(p.scale_y);
+    p.opacity = num(a, "opacity").unwrap_or(p.opacity);
+    if let Some(e) = string(a, "ease") {
+        p.ease = Ease::from_name(e).ok_or("ease is linear, ease_in, ease_out, ease_in_out or hold.")?;
+    }
+    st.doc.anim.tracks.entry(id).or_default().keys.insert(frame, p.clamped());
+    Ok(())
+}
+
+fn anim_info(st: &Studio) -> J {
+    let d = &st.doc;
+    let layers: Vec<J> = d
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let t = d.anim.tracks.get(&l.id);
+            let keys: Vec<J> = t
+                .map(|t| t.keys.iter().map(|(f, p)| json!({"frame": f, "x": r1(p.x), "y": r1(p.y), "rotate": r1(p.rotate), "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "ease": p.ease.name()})).collect())
+                .unwrap_or_default();
+            json!({"index": i, "number": i + 1, "name": l.name, "parent": t.and_then(|t| t.parent).and_then(|id| d.layer_index(id)), "pivot": t.and_then(|t| t.pivot).map(|p| [p.0, p.1]), "keys": keys})
+        })
+        .collect();
+    json!({"ok": true, "frames": d.anim.frames, "fps": d.anim.fps, "seconds": r1(d.anim.frames as f32 / d.anim.fps as f32), "layer_count": d.layers.len(), "layers": layers})
+}
+
+/// Every frame as straight opaque RGBA (transparent paper shows white).
+fn render_all(d: &Drawing, max_side: usize) -> (usize, usize, Vec<Vec<u8>>) {
+    let r = Renderer::new(d, max_side);
+    let frames = (0..d.anim.frames)
+        .map(|n| {
+            let mut px = r.frame(d, n);
+            for p in px.chunks_exact_mut(4) {
+                let white = 255 - p[3];
+                for c in &mut p[..3] {
+                    *c = c.saturating_add(white);
+                }
+                p[3] = 255;
+            }
+            px
+        })
+        .collect();
+    (r.w, r.h, frames)
+}
+
+fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
+    let action = string(a, "action").unwrap_or("info");
+    match action {
+        "info" => return Ok(text(anim_info(st))),
+        "view" => {
+            let r = Renderer::new(&st.doc, int(a, "max_size").unwrap_or(512).clamp(64, 1024) as usize);
+            // One frame, or a sheet of evenly spaced frames, left to right.
+            let list: Vec<u32> = match int(a, "frame") {
+                Some(_) => vec![frame_arg(st, a)?],
+                None => {
+                    let n = int(a, "count").unwrap_or(4).clamp(2, 8) as u32;
+                    (0..n).map(|i| i * (st.doc.anim.frames - 1) / (n - 1)).collect()
+                }
+            };
+            let wide = r.w * list.len();
+            let mut sheet = vec![255u8; wide * r.h * 4];
+            for (k, f) in list.iter().enumerate() {
+                let px = r.frame(&st.doc, *f);
+                for y in 0..r.h {
+                    for x in 0..r.w {
+                        let s = &px[(y * r.w + x) * 4..][..4];
+                        let o = (y * wide + k * r.w + x) * 4;
+                        for c in 0..3 {
+                            sheet[o + c] = s[c].saturating_add(255 - s[3]);
+                        }
+                    }
+                }
+            }
+            let png = io::encode_png(&sheet, wide, r.h)?;
+            let mut out = text(json!({"ok": true, "frames_shown": list, "order": "left to right"}));
+            out.push(json!({"type": "image", "data": b64::encode(&png), "mimeType": "image/png"}));
+            return Ok(out);
+        }
+        "export" => {
+            let path = match string(a, "path") {
+                Some(p) => p.to_string(),
+                None => {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    Studio::default_dir().join(format!("animation-{t}.gif")).to_string_lossy().into_owned()
+                }
+            };
+            if !path.to_ascii_lowercase().ends_with(".gif") {
+                return Err("Animations are exported as .gif.".into());
+            }
+            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &["gif"])?;
+            let (w, h, frames) = render_all(&st.doc, int(a, "max_size").unwrap_or(600).clamp(64, 1024) as usize);
+            let bytes = gif::encode(w, h, &frames, st.doc.anim.fps)?;
+            access::write_atomic(&target, &bytes)?;
+            let target = target.to_string_lossy().into_owned();
+            return Ok(text(json!({"ok": true, "path": target, "width": w, "height": h, "frames": frames.len(), "bytes": bytes.len(), "shared_path": publish(&target)})));
+        }
+        "settings" => {
+            if let Some(n) = int(a, "frames") {
+                st.doc.anim.frames = n.clamp(1, MAX_FRAMES as i64) as u32;
+            }
+            if let Some(n) = int(a, "fps") {
+                st.doc.anim.fps = n.clamp(1, 50) as u32;
+            }
+        }
+        "key" => match a.get("keys").and_then(J::as_array) {
+            Some(list) => {
+                if list.is_empty() || list.len() > 500 {
+                    return Err("Give 1 to 500 keys per call.".into());
+                }
+                // All or nothing.
+                let before = st.doc.anim.clone();
+                for (n, k) in list.iter().enumerate() {
+                    if let Err(e) = set_key(st, k) {
+                        st.doc.anim = before;
+                        return Err(format!("key {n}: {e}"));
+                    }
+                }
+            }
+            None => set_key(st, a)?,
+        },
+        "delete_key" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let t = st.doc.anim.tracks.get_mut(&id).ok_or("That layer has no keys.")?;
+            match int(a, "frame") {
+                Some(f) => {
+                    t.keys.remove(&(f.max(0) as u32)).ok_or("There is no key on that frame.")?;
+                }
+                None => t.keys.clear(),
+            }
+        }
+        "pivot" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let p = num(a, "x").zip(num(a, "y"));
+            st.doc.anim.tracks.entry(id).or_default().pivot = p;
+        }
+        "parent" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let parent = match a.get("parent").filter(|v| !v.is_null()) {
+                Some(v) => Some(anim_layer(st, v)?.1),
+                None => None,
+            };
+            if parent.is_some_and(|p| st.doc.anim.would_loop(id, p)) {
+                return Err("A layer cannot follow itself or one of its own children.".into());
+            }
+            st.doc.anim.tracks.entry(id).or_default().parent = parent;
+        }
+        "clear" => st.doc.anim.tracks.clear(),
+        other => return Err(format!("Unknown animation action \"{other}\". Use info, settings, key, delete_key, pivot, parent, clear, view or export.")),
+    }
+    // Marks the project as changed so it is saved.
+    let all = IRect::new(0, 0, st.doc.w as i32, st.doc.h as i32);
+    st.doc.bump(all);
+    st.doc.anim.rev += 1;
+    Ok(text(anim_info(st)))
 }
 
 // ── draw_brush / draw_color / draw_symmetry ──────────────────────────────────

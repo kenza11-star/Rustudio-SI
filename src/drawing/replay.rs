@@ -60,8 +60,8 @@ impl Replay {
             let (_, _, px) = self.reduced(d, IRect::new(0, 0, d.w as i32, d.h as i32));
             self.first = px.clone();
             self.last = px;
-            self.version = d.version;
-        } else if self.version != d.version {
+            self.version = d.version - d.anim.rev;
+        } else if self.version != d.version - d.anim.rev {
             self.record(d, IRect::new(0, 0, d.w as i32, d.h as i32));
         }
     }
@@ -71,7 +71,7 @@ impl Replay {
         if (self.key.0, self.key.1) != (d.w, d.h) {
             return;
         }
-        self.version = d.version;
+        self.version = d.version - d.anim.rev;
         let rect = rect.clamp_to(d.w, d.h);
         if rect.is_empty() {
             return;

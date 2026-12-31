@@ -3,6 +3,8 @@
 
 use serde_json::{json, Value as J};
 
+use super::anim::{Ease, Pose, Track, MAX_FRAMES};
+
 use super::b64;
 use super::blend::Blend;
 use super::color::Rgba;
@@ -266,6 +268,7 @@ pub fn assemble_rsd(d: &Drawing, pngs: &[Vec<u8>]) -> Result<String, String> {
         "paper": d.paper.map(|p| p.to_hex()),
         "active": d.active,
         "layers": layers,
+        "anim": anim_json(d),
     });
     serde_json::to_string(&doc).map_err(|e| e.to_string())
 }
@@ -307,8 +310,42 @@ pub fn from_rsd(text: &str) -> Result<Drawing, String> {
         d.layers.push(l);
     }
     d.active = (v["active"].as_u64().unwrap_or(0) as usize).min(d.layers.len() - 1);
+    anim_from_json(&mut d, &v["anim"]);
     d.bump(super::doc::IRect::new(0, 0, w as i32, h as i32));
     Ok(d)
+}
+
+/// Layer ids are not stored, so tracks and parents are saved by layer index.
+fn anim_json(d: &Drawing) -> J {
+    let tracks: Vec<J> = d
+        .layers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let t = d.anim.tracks.get(&l.id)?;
+            let keys: Vec<J> = t.keys.iter().map(|(f, p)| json!([f, p.x, p.y, p.rotate, p.scale_x, p.scale_y, p.opacity, p.ease.name()])).collect();
+            Some(json!({"layer": i, "pivot": t.pivot.map(|p| [p.0, p.1]), "parent": t.parent.and_then(|id| d.layer_index(id)), "keys": keys}))
+        })
+        .collect();
+    json!({"frames": d.anim.frames, "fps": d.anim.fps, "tracks": tracks})
+}
+
+fn anim_from_json(d: &mut Drawing, v: &J) {
+    d.anim.frames = v["frames"].as_u64().map_or(d.anim.frames, |n| (n as u32).clamp(1, MAX_FRAMES));
+    d.anim.fps = v["fps"].as_u64().map_or(d.anim.fps, |n| (n as u32).clamp(1, 50));
+    for t in v["tracks"].as_array().into_iter().flatten() {
+        let index = |k: &str| t[k].as_u64().and_then(|i| d.layers.get(i as usize)).map(|l| l.id);
+        let Some(id) = index("layer") else { continue };
+        let parent = index("parent").filter(|p| !d.anim.would_loop(id, *p));
+        let mut track = Track { parent, pivot: t["pivot"][0].as_f64().zip(t["pivot"][1].as_f64()).map(|(x, y)| (x as f32, y as f32)), ..Track::default() };
+        for k in t["keys"].as_array().into_iter().flatten() {
+            let n = |i: usize| k[i].as_f64().unwrap_or(f64::NAN) as f32;
+            let Some(frame) = k[0].as_u64().filter(|f| *f < MAX_FRAMES as u64) else { continue };
+            let pose = Pose { x: n(1), y: n(2), rotate: n(3), scale_x: n(4), scale_y: n(5), opacity: n(6), ease: k[7].as_str().and_then(Ease::from_name).unwrap_or(Ease::InOut) };
+            track.keys.insert(frame as u32, pose.clamped());
+        }
+        d.anim.tracks.insert(id, track);
+    }
 }
 
 /// Writes the picture to `path` (the format comes from the extension unless
@@ -519,6 +556,22 @@ mod tests {
         assert!(l.alpha_lock && l.clip && !l.visible);
         assert_eq!(back.active, 1);
         assert!(!back.can_undo(), "a loaded drawing starts with a clean history");
+    }
+
+    #[test]
+    fn the_project_keeps_the_timeline() {
+        let mut d = sample();
+        d.add_layer(Some("eye"), None).unwrap();
+        let (a, b) = (d.layers[0].id, d.layers[d.layers.len() - 1].id);
+        d.anim.frames = 36;
+        let t = d.anim.tracks.entry(b).or_default();
+        t.parent = Some(a);
+        t.pivot = Some((3.0, 4.0));
+        t.keys.insert(5, Pose { x: 2.5, rotate: 10.0, ease: Ease::Hold, ..Pose::default() });
+        let back = from_rsd(&to_rsd(&d).unwrap()).unwrap();
+        let t = &back.anim.tracks[&back.layers[back.layers.len() - 1].id];
+        assert_eq!((back.anim.frames, t.parent, t.pivot), (36, Some(back.layers[0].id), Some((3.0, 4.0))));
+        assert_eq!(t.keys[&5], d.anim.tracks[&b].keys[&5]);
     }
 
     #[test]

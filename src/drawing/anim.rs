@@ -1,0 +1,305 @@
+//! Timeline and tweening for cut-out animation: each layer can have keys
+//! (move, rotate, scale, opacity) and a parent layer it follows. Frames in
+//! between are interpolated, and the layer's own pixels are resampled.
+
+use std::collections::BTreeMap;
+
+use super::doc::{CompositeOpts, Drawing, IRect, Layer};
+use super::transform::{resample, Affine};
+
+pub const MAX_FRAMES: u32 = 240;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ease {
+    Linear,
+    In,
+    Out,
+    InOut,
+    /// No tween: the key's pose stays until the next key (blinks, swaps).
+    Hold,
+}
+
+impl Ease {
+    pub const ALL: [Ease; 5] = [Ease::Linear, Ease::In, Ease::Out, Ease::InOut, Ease::Hold];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ease::Linear => "linear",
+            Ease::In => "ease_in",
+            Ease::Out => "ease_out",
+            Ease::InOut => "ease_in_out",
+            Ease::Hold => "hold",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Ease> {
+        Ease::ALL.into_iter().find(|e| e.name() == s)
+    }
+
+    pub fn apply(self, t: f32) -> f32 {
+        match self {
+            Ease::Linear => t,
+            Ease::In => t * t,
+            Ease::Out => t * (2.0 - t),
+            Ease::InOut => t * t * (3.0 - 2.0 * t),
+            Ease::Hold => 0.0,
+        }
+    }
+}
+
+/// A layer's pose on one frame. `ease` shapes the way to the next key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub x: f32,
+    pub y: f32,
+    pub rotate: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub opacity: f32,
+    pub ease: Ease,
+}
+
+impl Default for Pose {
+    fn default() -> Pose {
+        Pose { x: 0.0, y: 0.0, rotate: 0.0, scale_x: 1.0, scale_y: 1.0, opacity: 1.0, ease: Ease::InOut }
+    }
+}
+
+impl Pose {
+    pub fn clamped(mut self) -> Pose {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.x = f(self.x, -16384.0, 16384.0, 0.0);
+        self.y = f(self.y, -16384.0, 16384.0, 0.0);
+        self.rotate = f(self.rotate, -3600.0, 3600.0, 0.0);
+        self.scale_x = f(self.scale_x, 0.01, 20.0, 1.0);
+        self.scale_y = f(self.scale_y, 0.01, 20.0, 1.0);
+        self.opacity = f(self.opacity, 0.0, 1.0, 1.0);
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    /// Center of rotation and scale; None is the middle of the layer's paint.
+    pub pivot: Option<(f32, f32)>,
+    /// Layer id this one moves with.
+    pub parent: Option<u32>,
+    pub keys: BTreeMap<u32, Pose>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anim {
+    pub frames: u32,
+    pub fps: u32,
+    /// By layer id.
+    pub tracks: BTreeMap<u32, Track>,
+    /// Counts timeline edits, so `version - rev` changes only with the pixels.
+    pub rev: u64,
+}
+
+impl Default for Anim {
+    fn default() -> Anim {
+        Anim { frames: 24, fps: 12, tracks: BTreeMap::new(), rev: 0 }
+    }
+}
+
+impl Anim {
+    pub fn pose(&self, layer: u32, frame: u32) -> Pose {
+        let Some(t) = self.tracks.get(&layer) else { return Pose::default() };
+        let before = t.keys.range(..=frame).next_back();
+        let after = t.keys.range(frame + 1..).next();
+        match (before, after) {
+            (None, None) => Pose::default(),
+            (Some((_, p)), None) => *p,
+            (None, Some((_, p))) => *p,
+            (Some((&a, p)), Some((&b, q))) => {
+                let k = p.ease.apply((frame - a) as f32 / (b - a) as f32);
+                let mix = |u: f32, v: f32| u + (v - u) * k;
+                Pose {
+                    x: mix(p.x, q.x),
+                    y: mix(p.y, q.y),
+                    rotate: mix(p.rotate, q.rotate),
+                    scale_x: mix(p.scale_x, q.scale_x),
+                    scale_y: mix(p.scale_y, q.scale_y),
+                    opacity: mix(p.opacity, q.opacity),
+                    ease: p.ease,
+                }
+            }
+        }
+    }
+
+    /// True if `child` following `parent` would make a loop.
+    pub fn would_loop(&self, child: u32, parent: u32) -> bool {
+        let mut at = Some(parent);
+        for _ in 0..=self.tracks.len() {
+            match at {
+                Some(id) if id == child => return true,
+                Some(id) => at = self.tracks.get(&id).and_then(|t| t.parent),
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
+/// Middle of the painted pixels, or of the canvas for an empty layer.
+fn center(l: &Layer, w: usize, h: usize) -> (f32, f32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (i, p) in l.px.chunks_exact(4).enumerate() {
+        if p[3] != 0 {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+        }
+    }
+    if x1 == 0 {
+        (w as f32 / 2.0, h as f32 / 2.0)
+    } else {
+        ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0)
+    }
+}
+
+/// Renders frames of one drawing at a reduced size. Build it again after the
+/// drawing changes.
+pub struct Renderer {
+    pub w: usize,
+    pub h: usize,
+    factor: usize,
+    small: Vec<Vec<u8>>,
+    pivots: Vec<(f32, f32)>,
+}
+
+impl Renderer {
+    pub fn new(d: &Drawing, max_side: usize) -> Renderer {
+        let f = d.w.max(d.h).div_ceil(max_side.max(1)).max(1);
+        let (w, h) = (d.w.div_ceil(f), d.h.div_ceil(f));
+        let small = d
+            .layers
+            .iter()
+            .map(|l| {
+                if f == 1 {
+                    return l.px.clone();
+                }
+                let mut out = vec![0u8; w * h * 4];
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut sum = [0u32; 4];
+                        for sy in y * f..((y + 1) * f).min(d.h) {
+                            for sx in x * f..((x + 1) * f).min(d.w) {
+                                for c in 0..4 {
+                                    sum[c] += l.px[(sy * d.w + sx) * 4 + c] as u32;
+                                }
+                            }
+                        }
+                        for c in 0..4 {
+                            out[(y * w + x) * 4 + c] = (sum[c] / (f * f) as u32) as u8;
+                        }
+                    }
+                }
+                out
+            })
+            .collect();
+        let pivots = d.layers.iter().map(|l| center(l, d.w, d.h)).collect();
+        Renderer { w, h, factor: f, small, pivots }
+    }
+
+    /// The layer's transform on `frame`, its parents included (canvas pixels).
+    fn matrix(&self, d: &Drawing, index: usize, frame: u32) -> Affine {
+        let mut m = Affine::translate(0.0, 0.0);
+        let mut at = Some(index);
+        for _ in 0..d.layers.len() {
+            let Some(i) = at else { break };
+            let id = d.layers[i].id;
+            let p = d.anim.pose(id, frame);
+            let (px, py) = d.anim.tracks.get(&id).and_then(|t| t.pivot).unwrap_or(self.pivots[i]);
+            m = m.then(Affine::about(px, py, p.rotate, p.scale_x, p.scale_y, p.x, p.y));
+            at = d.anim.tracks.get(&id).and_then(|t| t.parent).and_then(|id| d.layer_index(id));
+        }
+        m
+    }
+
+    /// Frame `n` over the paper, premultiplied RGBA, `w` by `h`.
+    pub fn frame(&self, d: &Drawing, n: u32) -> Vec<u8> {
+        let mut stage = match Drawing::new(self.w, self.h, d.paper) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stage.layers.clear();
+        for (i, l) in d.layers.iter().enumerate().take(self.small.len()) {
+            let mut m = self.matrix(d, i, n);
+            m.e /= self.factor as f32;
+            m.f /= self.factor as f32;
+            let px = match m.inverse() {
+                Some(inv) if m != Affine::translate(0.0, 0.0) => resample(&self.small[i], self.w, self.h, self.w, self.h, &inv, true),
+                _ => self.small[i].clone(),
+            };
+            let mut out = Layer::new(l.id, "", 0, 0);
+            out.px = px;
+            out.visible = l.visible;
+            out.opacity = l.opacity * d.anim.pose(l.id, n).opacity;
+            out.blend = l.blend;
+            out.clip = l.clip;
+            stage.layers.push(out);
+        }
+        let mut px = vec![0u8; self.w * self.h * 4];
+        stage.composite_into(IRect::new(0, 0, self.w as i32, self.h as i32), &mut px, &CompositeOpts { paper: true, only_layer: None });
+        px
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dot() -> Drawing {
+        let mut d = Drawing::new(64, 64, None).unwrap();
+        for y in 8..12 {
+            for x in 8..12 {
+                d.layers[0].px[(y * 64 + x) * 4 + 3] = 255;
+            }
+        }
+        d
+    }
+
+    fn at(px: &[u8], x: usize, y: usize) -> u8 {
+        px[(y * 64 + x) * 4 + 3]
+    }
+
+    #[test]
+    fn a_key_pair_tweens_the_layer_between_them() {
+        let mut d = dot();
+        let id = d.layers[0].id;
+        let t = d.anim.tracks.entry(id).or_default();
+        t.keys.insert(0, Pose { ease: Ease::Linear, ..Pose::default() });
+        t.keys.insert(10, Pose { x: 40.0, ..Pose::default() });
+        assert_eq!(d.anim.pose(id, 5).x, 20.0);
+        assert_eq!(d.anim.pose(id, 99).x, 40.0);
+        let r = Renderer::new(&d, 64);
+        assert_eq!(at(&r.frame(&d, 0), 9, 9), 255);
+        let mid = r.frame(&d, 5);
+        assert_eq!((at(&mid, 9, 9), at(&mid, 29, 9)), (0, 255));
+    }
+
+    #[test]
+    fn a_child_follows_its_parent_and_loops_are_refused() {
+        let mut d = dot();
+        d.add_layer(Some("head"), None).unwrap();
+        let (child, parent) = (d.layers[0].id, d.layers[1].id);
+        d.anim.tracks.entry(parent).or_default().keys.insert(0, Pose { x: 16.0, ..Pose::default() });
+        d.anim.tracks.entry(child).or_default().parent = Some(parent);
+        let r = Renderer::new(&d, 64);
+        assert_eq!(at(&r.frame(&d, 0), 25, 9), 255);
+        assert!(d.anim.would_loop(parent, child));
+        assert!(d.anim.would_loop(child, child));
+        assert!(!d.anim.would_loop(child, parent));
+    }
+
+    #[test]
+    fn hold_keeps_the_pose_until_the_next_key() {
+        let mut a = Anim::default();
+        let t = a.tracks.entry(1).or_default();
+        t.keys.insert(0, Pose { opacity: 0.0, ease: Ease::Hold, ..Pose::default() });
+        t.keys.insert(4, Pose::default());
+        assert_eq!(a.pose(1, 3).opacity, 0.0);
+        assert_eq!(a.pose(1, 4).opacity, 1.0);
+    }
+}
