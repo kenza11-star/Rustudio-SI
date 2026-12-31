@@ -10,7 +10,7 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, 
 use rustudio_engine::{theme, ti};
 use serde_json::{json, Value as J};
 
-use super::anim::{Ease, Renderer, MAX_FRAMES};
+use super::anim::{Ease, FxKind, Renderer, CAMERA, MAX_FRAMES};
 use super::brush::{self, Brush, Kind, SPoint, StrokeSession};
 use super::color::Rgba;
 use super::doc::{CompositeOpts, IRect, Symmetry};
@@ -153,6 +153,10 @@ pub struct UiState {
     /// The timeline is open: the middle shows the animation, not the canvas.
     pub timeline_open: bool,
     anim_frame: u32,
+    /// The timeline edits the camera instead of the active layer.
+    anim_camera: bool,
+    anim_text: String,
+    anim_color_red: bool,
     anim_playing: bool,
     anim_next: f64,
     anim_cache: Option<((u64, u64), Renderer)>,
@@ -206,6 +210,9 @@ impl Default for UiState {
             want_open_pick: false,
             timeline_open: false,
             anim_frame: 0,
+            anim_camera: false,
+            anim_text: String::new(),
+            anim_color_red: true,
             anim_playing: false,
             anim_next: 0.0,
             anim_cache: None,
@@ -738,7 +745,10 @@ fn animation_view(st: &mut Studio, ui: &mut egui::Ui) {
 fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
     let (mut frames, mut fps) = (st.doc.anim.frames, st.doc.anim.fps);
     let active = st.doc.active.min(st.doc.layers.len() - 1);
-    let (id, name) = (st.doc.layers[active].id, st.doc.layers[active].name.clone());
+    let camera = st.ui.anim_camera;
+    let id = if camera { CAMERA } else { st.doc.layers[active].id };
+    let name = if camera { "Camera".to_string() } else { format!("{}. {}", active + 1, st.doc.layers[active].name) };
+    let target = if camera { json!("camera") } else { json!(active) };
     ui.horizontal_wrapped(|ui| {
         if ui.button(if st.ui.anim_playing { "Pause" } else { "Play" }).clicked() {
             st.ui.anim_playing = !st.ui.anim_playing;
@@ -746,6 +756,11 @@ fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
         ui.label(format!("Frame {} / {}", st.ui.anim_frame + 1, frames));
         ui.add(egui::DragValue::new(&mut frames).range(1..=MAX_FRAMES).suffix(" frames"));
         ui.add(egui::DragValue::new(&mut fps).range(1..=50).suffix(" fps"));
+        if ui.button("Export PNG frames").clicked() {
+            if let Some(v) = run(st, "draw_anim", json!({"action": "export_frames"})) {
+                st.ui.say(format!("Saved {} frames in {}", v["frames"], v["folder"].as_str().unwrap_or("")));
+            }
+        }
         if ui.button("Export GIF").clicked() {
             if let Some(v) = run(st, "draw_anim", json!({"action": "export"})) {
                 st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
@@ -779,7 +794,9 @@ fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
     let mut parent = st.doc.anim.tracks.get(&id).and_then(|t| t.parent).and_then(|i| st.doc.layer_index(i));
     let old_parent = parent;
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(format!("{}. {}", active + 1, name)).strong());
+        ui.checkbox(&mut st.ui.anim_camera, "Camera");
+        ui.label(egui::RichText::new(&name).strong());
+        ui.add(egui::DragValue::new(&mut p.bend).prefix("Bend "));
         ui.add(egui::DragValue::new(&mut p.x).prefix("X "));
         ui.add(egui::DragValue::new(&mut p.y).prefix("Y "));
         ui.add(egui::DragValue::new(&mut p.rotate).prefix("Turn "));
@@ -791,24 +808,42 @@ fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
                 ui.selectable_value(&mut p.ease, e, e.name());
             }
         });
-        egui::ComboBox::from_id_salt("dr_parent").selected_text(parent.map_or("Follows: none".to_string(), |i| format!("Follows: {}", i + 1))).show_ui(ui, |ui| {
+        ui.add_enabled_ui(!camera, |ui| egui::ComboBox::from_id_salt("dr_parent").selected_text(parent.map_or("Follows: none".to_string(), |i| format!("Follows: {}", i + 1))).show_ui(ui, |ui| {
             ui.selectable_value(&mut parent, None, "none");
             for (i, l) in st.doc.layers.iter().enumerate().filter(|(i, _)| *i != active) {
                 ui.selectable_value(&mut parent, Some(i), format!("{}. {}", i + 1, l.name));
             }
-        });
+        }));
         let add = ui.button("Add key").clicked();
         if add || p != old {
-            run(st, "draw_anim", json!({"action": "key", "layer": active, "frame": frame, "x": p.x, "y": p.y, "rotate": p.rotate, "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "ease": p.ease.name()}));
+            run(st, "draw_anim", json!({"action": "key", "layer": target, "frame": frame, "x": p.x, "y": p.y, "rotate": p.rotate, "bend": p.bend, "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "ease": p.ease.name()}));
         }
         let has = st.doc.anim.tracks.get(&id).is_some_and(|t| t.keys.contains_key(&frame));
         if ui.add_enabled(has, egui::Button::new("Delete key")).clicked() {
-            run(st, "draw_anim", json!({"action": "delete_key", "layer": active, "frame": frame}));
+            run(st, "draw_anim", json!({"action": "delete_key", "layer": target, "frame": frame}));
         }
     });
     if parent != old_parent {
         run(st, "draw_anim", json!({"action": "parent", "layer": active, "parent": parent}));
     }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Effect here:");
+        for kind in FxKind::ALL {
+            if ui.button(kind.name()).clicked() {
+                run(st, "draw_anim", json!({"action": "effect", "type": kind.name(), "start": frame, "end": frame + 5}));
+            }
+        }
+        let here = st.doc.anim.effects.iter().position(|e| (e.start..=e.end).contains(&frame));
+        if ui.add_enabled(here.is_some(), egui::Button::new("Remove effect")).clicked() {
+            run(st, "draw_anim", json!({"action": "delete_effect", "number": here.unwrap_or(0) + 1}));
+        }
+        ui.add(egui::TextEdit::singleline(&mut st.ui.anim_text).hint_text("Words").desired_width(140.0));
+        ui.checkbox(&mut st.ui.anim_color_red, "Red");
+        if ui.button("Add text layer").clicked() && !st.ui.anim_text.trim().is_empty() {
+            let color = if st.ui.anim_color_red { "#e01414" } else { "#ffffff" };
+            run(st, "draw_anim", json!({"action": "text", "text": st.ui.anim_text, "color": color}));
+        }
+    });
 }
 
 /// Plays back how the picture was made.

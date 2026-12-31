@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value as J};
 
-use super::anim::{Ease, Pose, Track, MAX_FRAMES};
+use super::anim::{Ease, Fx, FxKind, Pose, Track, CAMERA, MAX_FRAMES};
 
 use super::b64;
 use super::blend::Blend;
@@ -323,11 +323,26 @@ fn anim_json(d: &Drawing) -> J {
         .enumerate()
         .filter_map(|(i, l)| {
             let t = d.anim.tracks.get(&l.id)?;
-            let keys: Vec<J> = t.keys.iter().map(|(f, p)| json!([f, p.x, p.y, p.rotate, p.scale_x, p.scale_y, p.opacity, p.ease.name()])).collect();
+            let keys = keys_json(t);
             Some(json!({"layer": i, "pivot": t.pivot.map(|p| [p.0, p.1]), "parent": t.parent.and_then(|id| d.layer_index(id)), "keys": keys}))
         })
         .collect();
-    json!({"frames": d.anim.frames, "fps": d.anim.fps, "tracks": tracks})
+    let effects: Vec<J> = d.anim.effects.iter().map(|e| json!([e.kind.name(), e.start, e.end, e.strength])).collect();
+    let camera = d.anim.tracks.get(&CAMERA).map(keys_json);
+    json!({"frames": d.anim.frames, "fps": d.anim.fps, "tracks": tracks, "camera": camera, "effects": effects})
+}
+
+fn keys_json(t: &Track) -> Vec<J> {
+    t.keys.iter().map(|(f, p)| json!([f, p.x, p.y, p.rotate, p.scale_x, p.scale_y, p.opacity, p.ease.name(), p.bend])).collect()
+}
+
+fn read_keys(track: &mut Track, v: &J) {
+    for k in v.as_array().into_iter().flatten() {
+        let n = |i: usize| k[i].as_f64().unwrap_or(f64::NAN) as f32;
+        let Some(frame) = k[0].as_u64().filter(|f| *f < MAX_FRAMES as u64) else { continue };
+        let pose = Pose { x: n(1), y: n(2), rotate: n(3), scale_x: n(4), scale_y: n(5), opacity: n(6), ease: k[7].as_str().and_then(Ease::from_name).unwrap_or(Ease::InOut), bend: n(8) };
+        track.keys.insert(frame as u32, pose.clamped());
+    }
 }
 
 fn anim_from_json(d: &mut Drawing, v: &J) {
@@ -338,13 +353,18 @@ fn anim_from_json(d: &mut Drawing, v: &J) {
         let Some(id) = index("layer") else { continue };
         let parent = index("parent").filter(|p| !d.anim.would_loop(id, *p));
         let mut track = Track { parent, pivot: t["pivot"][0].as_f64().zip(t["pivot"][1].as_f64()).map(|(x, y)| (x as f32, y as f32)), ..Track::default() };
-        for k in t["keys"].as_array().into_iter().flatten() {
-            let n = |i: usize| k[i].as_f64().unwrap_or(f64::NAN) as f32;
-            let Some(frame) = k[0].as_u64().filter(|f| *f < MAX_FRAMES as u64) else { continue };
-            let pose = Pose { x: n(1), y: n(2), rotate: n(3), scale_x: n(4), scale_y: n(5), opacity: n(6), ease: k[7].as_str().and_then(Ease::from_name).unwrap_or(Ease::InOut) };
-            track.keys.insert(frame as u32, pose.clamped());
-        }
+        read_keys(&mut track, &t["keys"]);
         d.anim.tracks.insert(id, track);
+    }
+    if v["camera"].is_array() {
+        read_keys(d.anim.tracks.entry(CAMERA).or_default(), &v["camera"]);
+    }
+    for e in v["effects"].as_array().into_iter().flatten().take(100) {
+        let Some(kind) = e[0].as_str().and_then(FxKind::from_name) else { continue };
+        let start = e[1].as_u64().unwrap_or(0).min(MAX_FRAMES as u64 - 1) as u32;
+        let end = e[2].as_u64().unwrap_or(0).clamp(start as u64, MAX_FRAMES as u64 - 1) as u32;
+        let strength = e[3].as_f64().unwrap_or(0.0).clamp(0.0, 256.0) as f32;
+        d.anim.effects.push(Fx { kind, start, end, strength });
     }
 }
 
@@ -567,11 +587,14 @@ mod tests {
         let t = d.anim.tracks.entry(b).or_default();
         t.parent = Some(a);
         t.pivot = Some((3.0, 4.0));
-        t.keys.insert(5, Pose { x: 2.5, rotate: 10.0, ease: Ease::Hold, ..Pose::default() });
+        t.keys.insert(5, Pose { x: 2.5, rotate: 10.0, bend: 3.0, ease: Ease::Hold, ..Pose::default() });
+        d.anim.tracks.entry(CAMERA).or_default().keys.insert(0, Pose { scale_x: 1.5, ..Pose::default() });
+        d.anim.effects.push(Fx { kind: FxKind::Glitch, start: 2, end: 4, strength: 6.0 });
         let back = from_rsd(&to_rsd(&d).unwrap()).unwrap();
         let t = &back.anim.tracks[&back.layers[back.layers.len() - 1].id];
         assert_eq!((back.anim.frames, t.parent, t.pivot), (36, Some(back.layers[0].id), Some((3.0, 4.0))));
         assert_eq!(t.keys[&5], d.anim.tracks[&b].keys[&5]);
+        assert_eq!((back.anim.effects.clone(), back.anim.tracks[&CAMERA].clone()), (d.anim.effects.clone(), d.anim.tracks[&CAMERA].clone()));
     }
 
     #[test]

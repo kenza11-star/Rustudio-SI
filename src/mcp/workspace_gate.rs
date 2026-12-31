@@ -359,6 +359,8 @@ mod tests {
             ("draw_anim", json!({"action": "settings", "frames": 6, "fps": 6})),
             ("draw_anim", json!({"action": "key", "keys": [{"layer": "Ink", "frame": 0}, {"layer": "Ink", "frame": 5, "x": 20}]})),
             ("draw_anim", json!({"action": "view", "count": 3, "max_size": 128})),
+            ("draw_anim", json!({"action": "effect", "type": "glitch", "start": 0, "end": 2})),
+            ("draw_anim", json!({"action": "text", "text": "THAT OR THAT", "color": "#e01414"})),
             ("draw_edit", json!({"action": "undo"})),
             ("draw_edit", json!({"action": "redo"})),
             ("draw_view", json!({"source": "side_by_side", "max_size": 256, "grid": 50})),

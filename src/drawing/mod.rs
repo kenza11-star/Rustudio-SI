@@ -10,6 +10,7 @@
 pub mod access;
 pub mod anim;
 pub mod gif;
+pub mod lettering;
 pub mod api;
 pub mod b64;
 #[cfg(test)]

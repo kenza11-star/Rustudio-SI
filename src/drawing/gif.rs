@@ -110,12 +110,14 @@ fn lzw(data: &[u8]) -> Vec<u8> {
     bits.out
 }
 
-/// A looping GIF from opaque RGBA frames of `w` by `h`.
-pub fn encode(w: usize, h: usize, frames: &[Vec<u8>], fps: u32) -> Result<Vec<u8>, String> {
-    if w == 0 || h == 0 || w > 0xffff || h > 0xffff || frames.is_empty() || frames.iter().any(|f| f.len() != w * h * 4) {
+/// A looping GIF of `count` opaque RGBA frames of `w` by `h`. Frames are made
+/// one at a time; the palette comes from a sample of them.
+pub fn encode(w: usize, h: usize, count: u32, mut frame: impl FnMut(u32) -> Vec<u8>, fps: u32) -> Result<Vec<u8>, String> {
+    if w == 0 || h == 0 || w > 0xffff || h > 0xffff || count == 0 {
         return Err("The frames do not match the size.".into());
     }
-    let pal = palette(frames);
+    let sample: Vec<Vec<u8>> = (0..count.min(24)).map(|i| frame(i * count / count.min(24))).collect();
+    let pal = palette(&sample);
     let mut out = b"GIF89a".to_vec();
     out.extend_from_slice(&(w as u16).to_le_bytes());
     out.extend_from_slice(&(h as u16).to_le_bytes());
@@ -126,7 +128,11 @@ pub fn encode(w: usize, h: usize, frames: &[Vec<u8>], fps: u32) -> Result<Vec<u8
     out.extend_from_slice(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
     let mut nearest: HashMap<u16, u8> = HashMap::new();
     let delay = (100 / fps.clamp(1, 50)) as u16;
-    for f in frames {
+    for n in 0..count {
+        let f = frame(n);
+        if f.len() != w * h * 4 {
+            return Err("The frames do not match the size.".into());
+        }
         out.extend_from_slice(&[0x21, 0xf9, 4, 0x04]);
         out.extend_from_slice(&delay.to_le_bytes());
         out.extend_from_slice(&[0, 0, 0x2c, 0, 0, 0, 0]);
@@ -161,9 +167,9 @@ mod tests {
     fn writes_a_looping_gif_with_every_frame() {
         let a = [255u8, 0, 0, 255].repeat(6 * 4);
         let b = [0u8, 0, 255, 255].repeat(6 * 4);
-        let g = encode(6, 4, &[a, b], 10).unwrap();
+        let g = encode(6, 4, 2, |n| if n == 0 { a.clone() } else { b.clone() }, 10).unwrap();
         assert!(g.starts_with(b"GIF89a") && g.ends_with(&[0x3b]));
         assert_eq!(g.windows(3).filter(|w| *w == [0x21, 0xf9, 4]).count(), 2);
-        assert!(encode(6, 4, &[vec![0; 3]], 10).is_err());
+        assert!(encode(6, 4, 1, |_| vec![0; 3], 10).is_err());
     }
 }

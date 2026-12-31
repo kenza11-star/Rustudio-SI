@@ -7,7 +7,49 @@ use std::collections::BTreeMap;
 use super::doc::{CompositeOpts, Drawing, IRect, Layer};
 use super::transform::{resample, Affine};
 
-pub const MAX_FRAMES: u32 = 240;
+pub const MAX_FRAMES: u32 = 600;
+/// The track that moves the whole picture (layer ids start at 1).
+pub const CAMERA: u32 = 0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FxKind {
+    /// Red and blue pulled apart, with torn rows.
+    Glitch,
+    Blur,
+    Shake,
+    /// Toward white, strongest on the first frame.
+    Flash,
+    /// Toward black, strongest on the last frame.
+    Fade,
+}
+
+impl FxKind {
+    pub const ALL: [FxKind; 5] = [FxKind::Glitch, FxKind::Blur, FxKind::Shake, FxKind::Flash, FxKind::Fade];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FxKind::Glitch => "glitch",
+            FxKind::Blur => "blur",
+            FxKind::Shake => "shake",
+            FxKind::Flash => "flash",
+            FxKind::Fade => "fade",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<FxKind> {
+        FxKind::ALL.into_iter().find(|k| k.name() == s)
+    }
+}
+
+/// An effect over the finished frame from `start` to `end`, both included.
+/// `strength` is in canvas pixels for glitch, blur and shake, 0-1 otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fx {
+    pub kind: FxKind,
+    pub start: u32,
+    pub end: u32,
+    pub strength: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ease {
@@ -56,12 +98,14 @@ pub struct Pose {
     pub scale_x: f32,
     pub scale_y: f32,
     pub opacity: f32,
+    /// Sway in pixels: grows with the distance from the pivot (hair, cloth).
+    pub bend: f32,
     pub ease: Ease,
 }
 
 impl Default for Pose {
     fn default() -> Pose {
-        Pose { x: 0.0, y: 0.0, rotate: 0.0, scale_x: 1.0, scale_y: 1.0, opacity: 1.0, ease: Ease::InOut }
+        Pose { x: 0.0, y: 0.0, rotate: 0.0, scale_x: 1.0, scale_y: 1.0, opacity: 1.0, bend: 0.0, ease: Ease::InOut }
     }
 }
 
@@ -74,6 +118,7 @@ impl Pose {
         self.scale_x = f(self.scale_x, 0.01, 20.0, 1.0);
         self.scale_y = f(self.scale_y, 0.01, 20.0, 1.0);
         self.opacity = f(self.opacity, 0.0, 1.0, 1.0);
+        self.bend = f(self.bend, -4096.0, 4096.0, 0.0);
         self
     }
 }
@@ -93,13 +138,14 @@ pub struct Anim {
     pub fps: u32,
     /// By layer id.
     pub tracks: BTreeMap<u32, Track>,
+    pub effects: Vec<Fx>,
     /// Counts timeline edits, so `version - rev` changes only with the pixels.
     pub rev: u64,
 }
 
 impl Default for Anim {
     fn default() -> Anim {
-        Anim { frames: 24, fps: 12, tracks: BTreeMap::new(), rev: 0 }
+        Anim { frames: 24, fps: 12, tracks: BTreeMap::new(), effects: Vec::new(), rev: 0 }
     }
 }
 
@@ -122,6 +168,7 @@ impl Anim {
                     scale_x: mix(p.scale_x, q.scale_x),
                     scale_y: mix(p.scale_y, q.scale_y),
                     opacity: mix(p.opacity, q.opacity),
+                    bend: mix(p.bend, q.bend),
                     ease: p.ease,
                 }
             }
@@ -143,7 +190,7 @@ impl Anim {
 }
 
 /// Middle of the painted pixels, or of the canvas for an empty layer.
-fn center(l: &Layer, w: usize, h: usize) -> (f32, f32) {
+fn center(l: &Layer, w: usize, h: usize) -> ((f32, f32), f32) {
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for (i, p) in l.px.chunks_exact(4).enumerate() {
         if p[3] != 0 {
@@ -152,9 +199,85 @@ fn center(l: &Layer, w: usize, h: usize) -> (f32, f32) {
         }
     }
     if x1 == 0 {
-        (w as f32 / 2.0, h as f32 / 2.0)
+        ((w as f32 / 2.0, h as f32 / 2.0), h as f32)
     } else {
-        ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0)
+        (((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0), (y1 - y0) as f32)
+    }
+}
+
+/// Repeatable noise in -1..1.
+fn noise(n: u32, k: u32) -> f32 {
+    let mut s = n.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B) ^ 0x5bd1_e995;
+    s ^= s >> 15;
+    s = s.wrapping_mul(0x2c1b_3c6d);
+    s ^= s >> 13;
+    (s % 2001) as f32 / 1000.0 - 1.0
+}
+
+/// Shifts each row sideways, more the farther it is from the pivot row.
+fn sway(src: &[u8], w: usize, h: usize, pivot: f32, height: f32, bend: f32) -> Vec<u8> {
+    let mut out = vec![0u8; src.len()];
+    for y in 0..h {
+        let t = ((y as f32 + 0.5 - pivot).abs() / height).min(1.0);
+        let shift = bend * t * t;
+        for x in 0..w {
+            let at = x as f32 - shift;
+            let (x0, k) = (at.floor(), at - at.floor());
+            let get = |x: f32, c: usize| if x < 0.0 || x >= w as f32 { 0.0 } else { src[(y * w + x as usize) * 4 + c] as f32 };
+            for c in 0..4 {
+                out[(y * w + x) * 4 + c] = (get(x0, c) * (1.0 - k) + get(x0 + 1.0, c) * k + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn glitch(src: &[u8], w: usize, h: usize, size: f32, n: u32) -> Vec<u8> {
+    let mut out = src.to_vec();
+    let band = (h / 24).max(1);
+    for y in 0..h {
+        let torn = noise(n, 10 + (y / band) as u32);
+        let extra = if torn.abs() > 0.7 { torn * size * 2.0 } else { 0.0 };
+        for x in 0..w {
+            for (c, side) in [(0, 1.0f32), (1, 0.0), (2, -1.0)] {
+                let from = (x as f32 + side * size + extra).round().clamp(0.0, w as f32 - 1.0) as usize;
+                out[(y * w + x) * 4 + c] = src[(y * w + from) * 4 + c];
+            }
+        }
+    }
+    out
+}
+
+/// A box blur of radius `r`, across then down.
+fn blur(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+    let r = r.min(64);
+    if r == 0 {
+        return src.to_vec();
+    }
+    let pass = |src: &[u8], len: usize, lines: usize, step: usize, line: usize| {
+        let mut out = src.to_vec();
+        for l in 0..lines {
+            for c in 0..4 {
+                let at = |i: usize| src[(l * line + i.min(len - 1) * step) * 4 + c] as u32;
+                let mut sum: u32 = (0..=2 * r).map(|i| at(i.saturating_sub(r))).sum();
+                for i in 0..len {
+                    out[(l * line + i * step) * 4 + c] = (sum / (2 * r as u32 + 1)) as u8;
+                    sum = sum + at(i + r + 1) - at(i.saturating_sub(r));
+                }
+            }
+        }
+        out
+    };
+    let across = pass(src, w, h, 1, w);
+    pass(&across, h, w, w, 1)
+}
+
+fn tint(px: &mut [u8], to: u8, k: f32) {
+    let k = k.clamp(0.0, 1.0);
+    for p in px.chunks_exact_mut(4) {
+        for c in &mut p[..3] {
+            *c = (*c as f32 + (to as f32 - *c as f32) * k + 0.5) as u8;
+        }
     }
 }
 
@@ -166,6 +289,8 @@ pub struct Renderer {
     factor: usize,
     small: Vec<Vec<u8>>,
     pivots: Vec<(f32, f32)>,
+    /// Height of each layer's paint, for bending.
+    heights: Vec<f32>,
 }
 
 impl Renderer {
@@ -198,8 +323,8 @@ impl Renderer {
                 out
             })
             .collect();
-        let pivots = d.layers.iter().map(|l| center(l, d.w, d.h)).collect();
-        Renderer { w, h, factor: f, small, pivots }
+        let (pivots, heights) = d.layers.iter().map(|l| center(l, d.w, d.h)).unzip();
+        Renderer { w, h, factor: f, small, pivots, heights }
     }
 
     /// The layer's transform on `frame`, its parents included (canvas pixels).
@@ -224,13 +349,28 @@ impl Renderer {
             Err(_) => return Vec::new(),
         };
         stage.layers.clear();
+        let fx: Vec<(Fx, f32)> = d.anim.effects.iter().filter(|e| (e.start..=e.end).contains(&n)).map(|e| (*e, (n - e.start) as f32 / (e.end - e.start).max(1) as f32)).collect();
+        let mut camera = {
+            let p = d.anim.pose(CAMERA, n);
+            let (px, py) = (d.w as f32 / 2.0, d.h as f32 / 2.0);
+            Affine::about(px, py, p.rotate, p.scale_x, p.scale_y, p.x, p.y)
+        };
+        for (e, _) in fx.iter().filter(|(e, _)| e.kind == FxKind::Shake) {
+            camera = camera.then(Affine::translate(noise(n, 1) * e.strength, noise(n, 2) * e.strength));
+        }
         for (i, l) in d.layers.iter().enumerate().take(self.small.len()) {
-            let mut m = self.matrix(d, i, n);
+            let mut m = self.matrix(d, i, n).then(camera);
             m.e /= self.factor as f32;
             m.f /= self.factor as f32;
+            let bend = d.anim.pose(l.id, n).bend / self.factor as f32;
+            let bent = (bend != 0.0).then(|| {
+                let pivot = d.anim.tracks.get(&l.id).and_then(|t| t.pivot).unwrap_or(self.pivots[i]).1 / self.factor as f32;
+                sway(&self.small[i], self.w, self.h, pivot, (self.heights[i] / self.factor as f32).max(1.0), bend)
+            });
+            let src = bent.as_deref().unwrap_or(&self.small[i]);
             let px = match m.inverse() {
-                Some(inv) if m != Affine::translate(0.0, 0.0) => resample(&self.small[i], self.w, self.h, self.w, self.h, &inv, true),
-                _ => self.small[i].clone(),
+                Some(inv) if m != Affine::translate(0.0, 0.0) => resample(src, self.w, self.h, self.w, self.h, &inv, true),
+                _ => src.to_vec(),
             };
             let mut out = Layer::new(l.id, "", 0, 0);
             out.px = px;
@@ -242,6 +382,16 @@ impl Renderer {
         }
         let mut px = vec![0u8; self.w * self.h * 4];
         stage.composite_into(IRect::new(0, 0, self.w as i32, self.h as i32), &mut px, &CompositeOpts { paper: true, only_layer: None });
+        for (e, t) in fx {
+            let size = e.strength / self.factor as f32;
+            match e.kind {
+                FxKind::Glitch => px = glitch(&px, self.w, self.h, size, n),
+                FxKind::Blur => px = blur(&px, self.w, self.h, size.round() as usize),
+                FxKind::Flash => tint(&mut px, 255, e.strength * (1.0 - t)),
+                FxKind::Fade => tint(&mut px, 0, e.strength * t),
+                FxKind::Shake => {}
+            }
+        }
         px
     }
 }
@@ -293,6 +443,28 @@ mod tests {
         assert!(!d.anim.would_loop(child, parent));
         // The first link of an empty timeline is not a loop.
         assert!(!Anim::default().would_loop(child, parent));
+    }
+
+    #[test]
+    fn camera_bend_and_effects_change_the_frame() {
+        let mut d = dot();
+        d.anim.tracks.entry(CAMERA).or_default().keys.insert(0, Pose { x: 16.0, ..Pose::default() });
+        assert_eq!(at(&Renderer::new(&d, 64).frame(&d, 0), 25, 9), 255);
+        d.anim.tracks.clear();
+        let id = d.layers[0].id;
+        let t = d.anim.tracks.entry(id).or_default();
+        t.pivot = Some((10.0, 0.0));
+        t.keys.insert(0, Pose { bend: 20.0, ..Pose::default() });
+        let r = Renderer::new(&d, 64);
+        assert_eq!(at(&r.frame(&d, 0), 9, 9), 0, "the far end swung away");
+        d.anim.tracks.clear();
+        d.paper = Some(super::super::color::Rgba::WHITE);
+        d.anim.effects = vec![Fx { kind: FxKind::Fade, start: 0, end: 4, strength: 1.0 }];
+        assert_eq!(r.frame(&d, 4)[0], 0);
+        for kind in FxKind::ALL {
+            d.anim.effects = vec![Fx { kind, start: 1, end: 3, strength: 4.0 }];
+            assert_eq!(r.frame(&d, 2).len(), 64 * 64 * 4);
+        }
     }
 
     #[test]
