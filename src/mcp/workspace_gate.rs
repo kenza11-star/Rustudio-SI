@@ -377,6 +377,11 @@ mod tests {
         let shape = call(ed, &ctx, "draw_shape", json!({"person_asked_for_shapes": true, "shapes": [{"type": "rect", "x": 1, "y": 1, "width": 9, "height": 9}]}));
         assert!(shape.is_error, "agents cannot place shapes");
         used.insert("draw_shape");
+        // Off the phone there is no video encoder, and MP4 says so instead of writing a broken file.
+        if !cfg!(target_os = "android") {
+            let mp4 = call(ed, &ctx, "draw_anim", json!({"action": "export_replay", "format": "mp4"}));
+            assert!(mp4.is_error && mp4.summary().contains("Android"), "{}", mp4.summary());
+        }
         let mut engine: Vec<&str> = crate::drawing::api::TOOL_NAMES.to_vec();
         engine.sort();
         assert_eq!(used.into_iter().collect::<Vec<_>>(), engine, "every one of the tools was exercised");

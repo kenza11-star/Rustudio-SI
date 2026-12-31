@@ -819,9 +819,11 @@ fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
                 st.ui.say(format!("Saved {} frames in {}", v["frames"], v["folder"].as_str().unwrap_or("")));
             }
         }
-        if ui.button("Export GIF").clicked() {
-            if let Some(v) = run(st, "draw_anim", json!({"action": "export"})) {
-                st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+        for (label, format) in [("Export GIF", "gif"), ("Export MP4", "mp4")] {
+            if ui.button(label).clicked() {
+                if let Some(v) = run(st, "draw_anim", json!({"action": "export", "format": format})) {
+                    st.ui.say(format!("Exported {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+                }
             }
         }
     });
@@ -977,9 +979,11 @@ fn replay_bar(st: &mut Studio, ui: &mut egui::Ui) {
             ui.selectable_value(&mut st.ui.replay_speed, speed, format!("{speed}x"));
         }
         ui.label(format!("{}%  ({} / {total} steps)", (done * 100.0).round(), st.ui.replay_at.min(total)));
-        if ui.add_enabled(total > 0, egui::Button::new("Save GIF")).clicked() {
-            if let Some(v) = run(st, "draw_anim", json!({"action": "export_replay"})) {
-                st.ui.say(format!("Saved {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+        for (label, format) in [("Save MP4", "mp4"), ("Save GIF", "gif")] {
+            if ui.add_enabled(total > 0, egui::Button::new(label)).clicked() {
+                if let Some(v) = run(st, "draw_anim", json!({"action": "export_replay", "format": format})) {
+                    st.ui.say(format!("Saved {}", v["shared_path"].as_str().or(v["path"].as_str()).unwrap_or("")));
+                }
             }
         }
         if ui.button("Close").clicked() {

@@ -1840,6 +1840,10 @@ public class RustudioActivity extends NativeActivity {
         return out.get();
     }
 
+    public String encodeMp4(String framesDir, String outPath, int fps) {
+        return Mp4Writer.encode(framesDir, outPath, fps);
+    }
+
     public boolean shareText(String title, String text) {
         runOnUiThread(() -> {
             try {

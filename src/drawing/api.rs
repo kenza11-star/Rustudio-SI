@@ -21,6 +21,7 @@ use super::anim::{Ease, Fx, FxKind, Pose, Renderer, CAMERA, GRID, MAX_FRAMES};
 use super::cut;
 use super::lettering;
 use super::gif;
+use super::mp4;
 use super::select::{self, Mode};
 use super::transform::{self, Affine};
 use super::{access, b64, viewfx, Clip, Studio};
@@ -790,6 +791,19 @@ fn apply_with_saved(b: &mut Brush, saved: &[Brush], a: &J) -> R<()> {
     }
 }
 
+/// `format`, or the path's ending; GIF when neither says.
+fn wants_mp4(a: &J) -> R<bool> {
+    let format = string(a, "format").map(str::to_ascii_lowercase).unwrap_or_else(|| {
+        let mp4 = string(a, "path").is_some_and(|p| p.to_ascii_lowercase().ends_with(".mp4"));
+        if mp4 { "mp4" } else { "gif" }.into()
+    });
+    match format.as_str() {
+        "mp4" => Ok(true),
+        "gif" => Ok(false),
+        _ => Err("format is gif or mp4.".into()),
+    }
+}
+
 fn anchor_arg(a: &J) -> (f32, f32) {
     match a.get("anchor") {
         Some(J::String(s)) => match s.as_str() {
@@ -1232,13 +1246,15 @@ fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             if st.replay.steps() == 0 {
                 return Err("Nothing has been drawn since this canvas was opened.".into());
             }
+            let mp4 = wants_mp4(a)?;
+            let ext = if mp4 { "mp4" } else { "gif" };
             let seconds = num(a, "seconds").unwrap_or(15.0).clamp(2.0, 60.0);
             let mut steps = st.replay.timeline((seconds * 20.0).min(400.0) as usize);
             let fps = ((steps.len() as f32 / seconds).round() as u32).clamp(1, 25);
             steps.extend(std::iter::repeat_n(st.replay.steps(), fps as usize * 2));
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let path = string(a, "path").map(String::from).unwrap_or_else(|| Studio::default_dir().join(format!("replay-{t}.gif")).to_string_lossy().into_owned());
-            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &["gif"])?;
+            let path = string(a, "path").map(String::from).unwrap_or_else(|| Studio::default_dir().join(format!("replay-{t}.{ext}")).to_string_lossy().into_owned());
+            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &[ext])?;
             let replay = &st.replay;
             let (mut buf, mut at) = (replay.frame(0), 0);
             let frame = |i: u32| {
@@ -1258,32 +1274,43 @@ fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
                 }
                 px
             };
-            let bytes = gif::encode(replay.w, replay.h, steps.len() as u32, frame, fps)?;
-            access::write_atomic(&target, &bytes)?;
+            if mp4 {
+                mp4::export(&target, replay.w, replay.h, steps.len() as u32, fps, frame)?;
+            } else {
+                access::write_atomic(&target, &gif::encode(replay.w, replay.h, steps.len() as u32, frame, fps)?)?;
+            }
+            let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
             let target = target.to_string_lossy().into_owned();
-            return Ok(text(json!({"ok": true, "path": target, "frames": steps.len(), "fps": fps, "bytes": bytes.len(), "shared_path": publish(&target)})));
+            return Ok(text(json!({"ok": true, "path": target, "frames": steps.len(), "fps": fps, "bytes": bytes, "shared_path": publish(&target)})));
         }
         "export" => {
+            let mp4 = wants_mp4(a)?;
+            let ext = if mp4 { "mp4" } else { "gif" };
             let path = match string(a, "path") {
                 Some(p) => p.to_string(),
                 None => {
                     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                    Studio::default_dir().join(format!("animation-{t}.gif")).to_string_lossy().into_owned()
+                    Studio::default_dir().join(format!("animation-{t}.{ext}")).to_string_lossy().into_owned()
                 }
             };
-            if !path.to_ascii_lowercase().ends_with(".gif") {
-                return Err("Animations are exported as .gif.".into());
-            }
-            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &["gif"])?;
-            let r = Renderer::new(&st.doc, int(a, "max_size").unwrap_or(600).clamp(64, 1024) as usize);
+            let target = access::resolve_write_ext(&path, &Studio::default_dir(), &st.grants, &[ext])?;
+            let (side, most) = if mp4 { (1080, 1920) } else { (600, 1024) };
+            let r = Renderer::new(&st.doc, int(a, "max_size").unwrap_or(side).clamp(64, most) as usize);
             let count = st.doc.anim.frames;
-            if r.w * r.h * count as usize > 200_000_000 {
+            if !mp4 && r.w * r.h * count as usize > 200_000_000 {
                 return Err("That GIF is too large; lower max_size or frames.".into());
             }
-            let bytes = gif::encode(r.w, r.h, count, |n| solid_frame(&st.doc, &r, n), st.doc.anim.fps)?;
-            access::write_atomic(&target, &bytes)?;
+            let fps = st.doc.anim.fps;
+            if mp4 {
+                // A video does not loop by itself, so a short animation is repeated to about 5 s.
+                let loops = int(a, "loops").map(|n| n.clamp(1, 20) as u32).unwrap_or_else(|| (fps * 5).div_ceil(count.max(1)).clamp(1, 20));
+                mp4::export(&target, r.w, r.h, count * loops, fps, |n| solid_frame(&st.doc, &r, n % count))?;
+            } else {
+                access::write_atomic(&target, &gif::encode(r.w, r.h, count, |n| solid_frame(&st.doc, &r, n), fps)?)?;
+            }
+            let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
             let target = target.to_string_lossy().into_owned();
-            return Ok(text(json!({"ok": true, "path": target, "width": r.w, "height": r.h, "frames": count, "bytes": bytes.len(), "shared_path": publish(&target)})));
+            return Ok(text(json!({"ok": true, "path": target, "width": r.w, "height": r.h, "frames": count, "bytes": bytes, "shared_path": publish(&target)})));
         }
         "settings" => {
             if let Some(n) = int(a, "frames") {
