@@ -10,7 +10,7 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, 
 use rustudio_engine::{theme, ti};
 use serde_json::{json, Value as J};
 
-use super::anim::{Ease, FxKind, Renderer, CAMERA, MAX_FRAMES};
+use super::anim::{Ease, FxKind, Renderer, CAMERA, GRID, MAX_FRAMES};
 use super::brush::{self, Brush, Kind, SPoint, StrokeSession};
 use super::color::Rgba;
 use super::doc::{CompositeOpts, IRect, Symmetry};
@@ -153,6 +153,9 @@ pub struct UiState {
     /// The timeline is open: the middle shows the animation, not the canvas.
     pub timeline_open: bool,
     anim_frame: u32,
+    /// Warp points are shown on the preview and can be dragged.
+    anim_warp: bool,
+    anim_drag: Option<usize>,
     /// The timeline edits the camera instead of the active layer.
     anim_camera: bool,
     anim_text: String,
@@ -210,6 +213,8 @@ impl Default for UiState {
             want_open_pick: false,
             timeline_open: false,
             anim_frame: 0,
+            anim_warp: false,
+            anim_drag: None,
             anim_camera: false,
             anim_text: String::new(),
             anim_color_red: true,
@@ -677,6 +682,9 @@ fn quick_bar(st: &mut Studio, ui: &mut egui::Ui) {
             if text_btn(ui, "Deselect", 76.0, 28.0, false).clicked() {
                 run(st, "draw_select", json!({"action": "none"}));
             }
+            if text_btn(ui, "Cut to layer", 96.0, 28.0, false).clicked() {
+                run(st, "draw_edit", json!({"action": "cut_to_layer"}));
+            }
             if text_btn(ui, "Invert", 60.0, 28.0, false).clicked() {
                 run(st, "draw_select", json!({"action": "invert"}));
             }
@@ -708,7 +716,7 @@ fn right_panel(st: &mut Studio, ui: &mut egui::Ui) {
 /// The frame the timeline is on, fitted into the middle of the screen.
 fn animation_view(st: &mut Studio, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, Sense::hover());
+    let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
     let frames = st.doc.anim.frames;
     let now = ctx.input(|i| i.time);
@@ -737,6 +745,42 @@ fn animation_view(st: &mut Studio, ui: &mut egui::Ui) {
         let k = (rect.width() / size.x).min(rect.height() / size.y) * 0.95;
         let at = Rect::from_center_size(rect.center(), size * k);
         ui.painter().image(tex.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        if st.ui.anim_warp && !st.ui.anim_camera && !st.ui.anim_playing {
+            warp_handles(st, ui, &resp, at);
+        }
+    }
+}
+
+/// Sixteen dots over the active layer; dragging one bends it on this frame.
+fn warp_handles(st: &mut Studio, ui: &egui::Ui, resp: &egui::Response, at: Rect) {
+    let Some((_, renderer)) = &st.ui.anim_cache else { return };
+    let (active, frame) = (st.doc.active, st.ui.anim_frame);
+    let (points, matrix) = renderer.handles(&st.doc, active, frame);
+    // Canvas pixels to screen points (the camera is not applied to the dots).
+    let scale = at.width() / st.doc.w as f32;
+    let screen: Vec<Pos2> = points.iter().map(|p| at.min + Vec2::new(p.0, p.1) * scale).collect();
+    if resp.drag_started() {
+        let near = resp.interact_pointer_pos().map(|p| p - resp.drag_delta());
+        st.ui.anim_drag = near.and_then(|p| {
+            (0..screen.len()).filter(|&i| screen[i].distance(p) < 36.0).min_by(|&a, &b| screen[a].distance(p).total_cmp(&screen[b].distance(p)))
+        });
+    }
+    if let Some(k) = st.ui.anim_drag.filter(|_| resp.dragged()) {
+        let d = resp.drag_delta() / scale;
+        if let (Some(inv), Some(l)) = (matrix.inverse(), st.doc.layers.get(active)) {
+            let old = st.doc.anim.warp(l.id, frame)[k];
+            let (dx, dy) = (inv.a * d.x + inv.c * d.y, inv.b * d.x + inv.d * d.y);
+            if (dx, dy) != (0.0, 0.0) {
+                run(st, "draw_anim", json!({"action": "warp", "layer": active, "frame": frame, "points": [{"col": k % GRID, "row": k / GRID, "dx": old.0 + dx, "dy": old.1 + dy}]}));
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        st.ui.anim_drag = None;
+    }
+    for (i, p) in screen.iter().enumerate() {
+        let color = if st.ui.anim_drag == Some(i) { Color32::WHITE } else { theme::accent() };
+        ui.painter().circle(*p, 7.0, color, Stroke::new(1.5, Color32::BLACK));
     }
 }
 
@@ -795,6 +839,10 @@ fn timeline_panel(st: &mut Studio, ui: &mut egui::Ui) {
     let old_parent = parent;
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut st.ui.anim_camera, "Camera");
+        ui.add_enabled(!camera, egui::Checkbox::new(&mut st.ui.anim_warp, "Warp"));
+        if st.ui.anim_warp && !camera && ui.button("Delete warp").clicked() {
+            run(st, "draw_anim", json!({"action": "delete_warp", "layer": active, "frame": frame}));
+        }
         ui.label(egui::RichText::new(&name).strong());
         ui.add(egui::DragValue::new(&mut p.bend).prefix("Bend "));
         ui.add(egui::DragValue::new(&mut p.x).prefix("X "));

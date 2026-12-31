@@ -10,6 +10,10 @@ use super::transform::{resample, Affine};
 pub const MAX_FRAMES: u32 = 600;
 /// The track that moves the whole picture (layer ids start at 1).
 pub const CAMERA: u32 = 0;
+/// Warp control points per side, spread over the layer's painted box.
+pub const GRID: usize = 4;
+/// How far each control point is moved, row by row, in canvas pixels.
+pub type Warp = [(f32, f32); GRID * GRID];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FxKind {
@@ -130,6 +134,8 @@ pub struct Track {
     /// Layer id this one moves with.
     pub parent: Option<u32>,
     pub keys: BTreeMap<u32, Pose>,
+    /// Mesh warp keys, tweened like the poses.
+    pub warps: BTreeMap<u32, Warp>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +181,19 @@ impl Anim {
         }
     }
 
+    pub fn warp(&self, layer: u32, frame: u32) -> Warp {
+        let flat = [(0.0, 0.0); GRID * GRID];
+        let Some(t) = self.tracks.get(&layer) else { return flat };
+        match (t.warps.range(..=frame).next_back(), t.warps.range(frame + 1..).next()) {
+            (None, None) => flat,
+            (Some((_, w)), None) | (None, Some((_, w))) => *w,
+            (Some((&a, p)), Some((&b, q))) => {
+                let k = Ease::InOut.apply((frame - a) as f32 / (b - a) as f32);
+                std::array::from_fn(|i| (p[i].0 + (q[i].0 - p[i].0) * k, p[i].1 + (q[i].1 - p[i].1) * k))
+            }
+        }
+    }
+
     /// True if `child` following `parent` would make a loop.
     pub fn would_loop(&self, child: u32, parent: u32) -> bool {
         let mut at = Some(parent);
@@ -190,7 +209,7 @@ impl Anim {
 }
 
 /// Middle of the painted pixels, or of the canvas for an empty layer.
-fn center(l: &Layer, w: usize, h: usize) -> ((f32, f32), f32) {
+fn painted_box(l: &Layer, w: usize, h: usize) -> [f32; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for (i, p) in l.px.chunks_exact(4).enumerate() {
         if p[3] != 0 {
@@ -199,10 +218,70 @@ fn center(l: &Layer, w: usize, h: usize) -> ((f32, f32), f32) {
         }
     }
     if x1 == 0 {
-        ((w as f32 / 2.0, h as f32 / 2.0), h as f32)
+        [0.0, 0.0, w as f32, h as f32]
     } else {
-        (((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0), (y1 - y0) as f32)
+        [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32]
     }
+}
+
+/// The warp offset at a point, blended between the four nearest controls.
+fn offset(warp: &Warp, b: [f32; 4], x: f32, y: f32) -> (f32, f32) {
+    let last = (GRID - 1) as f32;
+    let u = ((x - b[0]) / b[2].max(1.0) * last).clamp(0.0, last);
+    let v = ((y - b[1]) / b[3].max(1.0) * last).clamp(0.0, last);
+    let (i, j) = ((u as usize).min(GRID - 2), (v as usize).min(GRID - 2));
+    let (s, t) = (u - i as f32, v - j as f32);
+    let at = |i: usize, j: usize| warp[j * GRID + i];
+    let mix = |p: (f32, f32), q: (f32, f32), k: f32| (p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k);
+    mix(mix(at(i, j), at(i + 1, j), s), mix(at(i, j + 1), at(i + 1, j + 1), s), t)
+}
+
+/// Draws the layer through the bent mesh: the box is cut into small triangles,
+/// each moved by the warp, and every pixel inside one samples where it came from.
+fn warped(src: &[u8], w: usize, h: usize, warp: &Warp, b: [f32; 4]) -> Vec<u8> {
+    const N: usize = (GRID - 1) * 4;
+    let mut out = vec![0u8; src.len()];
+    let get = |x: i64, y: i64, c: usize| if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { 0.0 } else { src[(y as usize * w + x as usize) * 4 + c] as f32 };
+    // (where it is in the layer, where it goes); one extra pixel keeps soft edges.
+    let vertex = |i: usize, j: usize| {
+        let s = (b[0] - 1.0 + (b[2] + 2.0) * i as f32 / N as f32, b[1] - 1.0 + (b[3] + 2.0) * j as f32 / N as f32);
+        let d = offset(warp, b, s.0, s.1);
+        (s, (s.0 + d.0, s.1 + d.1))
+    };
+    for j in 0..N {
+        for i in 0..N {
+            let (p, q, r, t) = (vertex(i, j), vertex(i + 1, j), vertex(i + 1, j + 1), vertex(i, j + 1));
+            for tri in [[p, q, r], [p, r, t]] {
+                let [(s0, d0), (s1, d1), (s2, d2)] = tri;
+                let area = (d1.0 - d0.0) * (d2.1 - d0.1) - (d2.0 - d0.0) * (d1.1 - d0.1);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let lo = (d0.0.min(d1.0).min(d2.0).floor().max(0.0) as usize, d0.1.min(d1.1).min(d2.1).floor().max(0.0) as usize);
+                let hi = ((d0.0.max(d1.0).max(d2.0).ceil().max(0.0) as usize).min(w), (d0.1.max(d1.1).max(d2.1).ceil().max(0.0) as usize).min(h));
+                for y in lo.1..hi.1 {
+                    for x in lo.0..hi.0 {
+                        let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let u = ((cx - d0.0) * (d2.1 - d0.1) - (d2.0 - d0.0) * (cy - d0.1)) / area;
+                        let v = ((d1.0 - d0.0) * (cy - d0.1) - (cx - d0.0) * (d1.1 - d0.1)) / area;
+                        if u < -1e-4 || v < -1e-4 || u + v > 1.0001 {
+                            continue;
+                        }
+                        let fx = s0.0 + (s1.0 - s0.0) * u + (s2.0 - s0.0) * v - 0.5;
+                        let fy = s0.1 + (s1.1 - s0.1) * u + (s2.1 - s0.1) * v - 0.5;
+                        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+                        let (kx, ky) = (fx - x0 as f32, fy - y0 as f32);
+                        for c in 0..4 {
+                            let top = get(x0, y0, c) * (1.0 - kx) + get(x0 + 1, y0, c) * kx;
+                            let low = get(x0, y0 + 1, c) * (1.0 - kx) + get(x0 + 1, y0 + 1, c) * kx;
+                            out[(y * w + x) * 4 + c] = (top * (1.0 - ky) + low * ky + 0.5) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Repeatable noise in -1..1.
@@ -289,8 +368,8 @@ pub struct Renderer {
     factor: usize,
     small: Vec<Vec<u8>>,
     pivots: Vec<(f32, f32)>,
-    /// Height of each layer's paint, for bending.
-    heights: Vec<f32>,
+    /// Painted box of each layer (x0, y0, width, height), canvas pixels.
+    boxes: Vec<[f32; 4]>,
 }
 
 impl Renderer {
@@ -323,8 +402,25 @@ impl Renderer {
                 out
             })
             .collect();
-        let (pivots, heights) = d.layers.iter().map(|l| center(l, d.w, d.h)).unzip();
-        Renderer { w, h, factor: f, small, pivots, heights }
+        let boxes: Vec<[f32; 4]> = d.layers.iter().map(|l| painted_box(l, d.w, d.h)).collect();
+        let pivots = boxes.iter().map(|b| (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).collect();
+        Renderer { w, h, factor: f, small, pivots, boxes }
+    }
+
+    /// Where the layer's warp controls are on screen for `frame`, in canvas
+    /// pixels, and the matrix from layer to canvas.
+    pub fn handles(&self, d: &Drawing, index: usize, frame: u32) -> (Vec<(f32, f32)>, Affine) {
+        let (Some(b), Some(l)) = (self.boxes.get(index), d.layers.get(index)) else { return (Vec::new(), Affine::IDENTITY) };
+        let (m, warp) = (self.matrix(d, index, frame), d.anim.warp(l.id, frame));
+        let last = (GRID - 1) as f32;
+        let points = (0..GRID * GRID)
+            .map(|k| {
+                let x = b[0] + b[2] * (k % GRID) as f32 / last + warp[k].0;
+                let y = b[1] + b[3] * (k / GRID) as f32 / last + warp[k].1;
+                m.apply(x, y)
+            })
+            .collect();
+        (points, m)
     }
 
     /// The layer's transform on `frame`, its parents included (canvas pixels).
@@ -362,12 +458,16 @@ impl Renderer {
             let mut m = self.matrix(d, i, n).then(camera);
             m.e /= self.factor as f32;
             m.f /= self.factor as f32;
-            let bend = d.anim.pose(l.id, n).bend / self.factor as f32;
+            let k = self.factor as f32;
+            let warp = d.anim.warp(l.id, n).map(|p| (p.0 / k, p.1 / k));
+            let pulled = warp.iter().any(|p| *p != (0.0, 0.0)).then(|| warped(&self.small[i], self.w, self.h, &warp, self.boxes[i].map(|v| v / k)));
+            let base = pulled.as_deref().unwrap_or(&self.small[i]);
+            let bend = d.anim.pose(l.id, n).bend / k;
             let bent = (bend != 0.0).then(|| {
                 let pivot = d.anim.tracks.get(&l.id).and_then(|t| t.pivot).unwrap_or(self.pivots[i]).1 / self.factor as f32;
-                sway(&self.small[i], self.w, self.h, pivot, (self.heights[i] / self.factor as f32).max(1.0), bend)
+                sway(base, self.w, self.h, pivot, (self.boxes[i][3] / k).max(1.0), bend)
             });
-            let src = bent.as_deref().unwrap_or(&self.small[i]);
+            let src = bent.as_deref().unwrap_or(base);
             let px = match m.inverse() {
                 Some(inv) if m != Affine::translate(0.0, 0.0) => resample(src, self.w, self.h, self.w, self.h, &inv, true),
                 _ => src.to_vec(),
@@ -465,6 +565,29 @@ mod tests {
             d.anim.effects = vec![Fx { kind, start: 1, end: 3, strength: 4.0 }];
             assert_eq!(r.frame(&d, 2).len(), 64 * 64 * 4);
         }
+    }
+
+    #[test]
+    fn a_warp_moves_part_of_a_layer_and_tweens() {
+        let mut d = dot();
+        let id = d.layers[0].id;
+        let t = d.anim.tracks.entry(id).or_default();
+        t.warps.insert(0, [(0.0, 0.0); 16]);
+        t.warps.insert(10, [(20.0, 0.0); 16]);
+        assert_eq!(d.anim.warp(id, 5)[0], (10.0, 0.0));
+        let r = Renderer::new(&d, 64);
+        assert_eq!(at(&r.frame(&d, 10), 29, 9), 255);
+        assert_eq!(at(&r.frame(&d, 10), 9, 9), 0);
+        // Moving only the right column stretches the dot without moving its left.
+        let mut w = [(0.0, 0.0); 16];
+        for row in 0..GRID {
+            w[row * GRID + 3] = (6.0, 0.0);
+        }
+        d.anim.tracks.get_mut(&id).unwrap().warps = [(0, w)].into();
+        let px = r.frame(&d, 0);
+        assert_eq!((at(&px, 8, 9), at(&px, 13, 9)), (255, 255));
+        assert_eq!(at(&Renderer::new(&dot(), 64).frame(&dot(), 0), 13, 9), 0);
+        assert_eq!(r.handles(&d, 0, 0).0[3], (18.0, 8.0));
     }
 
     #[test]

@@ -17,7 +17,8 @@ use super::filters::{self, Filter, FILTER_NAMES};
 use super::io::{self, Fit, Format};
 use super::raster;
 use super::reference::{self, Reference};
-use super::anim::{Ease, Fx, FxKind, Pose, Renderer, CAMERA, MAX_FRAMES};
+use super::anim::{Ease, Fx, FxKind, Pose, Renderer, CAMERA, GRID, MAX_FRAMES};
+use super::cut;
 use super::lettering;
 use super::gif;
 use super::select::{self, Mode};
@@ -1099,7 +1100,7 @@ fn anim_info(st: &Studio) -> J {
             let keys: Vec<J> = t
                 .map(|t| t.keys.iter().map(|(f, p)| json!({"frame": f, "x": r1(p.x), "y": r1(p.y), "rotate": r1(p.rotate), "scale_x": p.scale_x, "scale_y": p.scale_y, "opacity": p.opacity, "bend": r1(p.bend), "ease": p.ease.name()})).collect())
                 .unwrap_or_default();
-            json!({"index": i, "number": i + 1, "name": l.name, "parent": t.and_then(|t| t.parent).and_then(|id| d.layer_index(id)), "pivot": t.and_then(|t| t.pivot).map(|p| [p.0, p.1]), "keys": keys})
+            json!({"index": i, "number": i + 1, "name": l.name, "warp_frames": t.map(|t| t.warps.keys().copied().collect::<Vec<_>>()).unwrap_or_default(), "parent": t.and_then(|t| t.parent).and_then(|id| d.layer_index(id)), "pivot": t.and_then(|t| t.pivot).map(|p| [p.0, p.1]), "keys": keys})
         })
         .collect();
     json!({"ok": true, "frames": d.anim.frames, "fps": d.anim.fps, "seconds": r1(d.anim.frames as f32 / d.anim.fps as f32), "layer_count": d.layers.len(), "layers": layers,
@@ -1118,6 +1119,21 @@ fn solid_frame(d: &Drawing, r: &Renderer, n: u32) -> Vec<u8> {
         p[3] = 255;
     }
     px
+}
+
+/// Sets warp control points on one frame; points not named keep their place.
+fn anim_warp(st: &mut Studio, a: &J) -> R<()> {
+    let (_, id) = anim_layer(st, &a["layer"])?;
+    let frame = frame_arg(st, a)?;
+    let list = a["points"].as_array().filter(|l| !l.is_empty() && l.len() <= GRID * GRID).ok_or("\"points\" is a list of {col, row, dx, dy} with col and row 0 to 3.")?;
+    let mut warp = st.doc.anim.warp(id, frame);
+    for p in list {
+        let cell = |k: &str| int(p, k).filter(|v| (0..GRID as i64).contains(v)).ok_or("col and row are 0 to 3.");
+        let k = cell("row")? as usize * GRID + cell("col")? as usize;
+        warp[k] = (num(p, "dx").unwrap_or(warp[k].0).clamp(-4096.0, 4096.0), num(p, "dy").unwrap_or(warp[k].1).clamp(-4096.0, 4096.0));
+    }
+    st.doc.anim.tracks.entry(id).or_default().warps.insert(frame, warp);
+    Ok(())
 }
 
 /// Paints words as brush strokes on a new layer.
@@ -1257,6 +1273,17 @@ fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             None => set_key(st, a)?,
         },
         "text" => anim_text(st, a)?,
+        "warp" => anim_warp(st, a)?,
+        "delete_warp" => {
+            let (_, id) = anim_layer(st, &a["layer"])?;
+            let t = st.doc.anim.tracks.get_mut(&id).ok_or("That layer has no warp.")?;
+            match int(a, "frame") {
+                Some(f) => {
+                    t.warps.remove(&(f.max(0) as u32)).ok_or("There is no warp on that frame.")?;
+                }
+                None => t.warps.clear(),
+            }
+        }
         "effect" => anim_effect(st, a)?,
         "delete_effect" => {
             let n = int(a, "number").filter(|n| *n >= 1 && *n as usize <= st.doc.anim.effects.len()).ok_or("\"number\" is the effect's number from info.")?;
@@ -1292,7 +1319,7 @@ fn anim_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             st.doc.anim.tracks.clear();
             st.doc.anim.effects.clear();
         }
-        other => return Err(format!("Unknown animation action \"{other}\". Use info, settings, key, delete_key, pivot, parent, effect, delete_effect, text, clear, view, export or export_frames.")),
+        other => return Err(format!("Unknown animation action \"{other}\". Use info, settings, key, delete_key, pivot, parent, effect, delete_effect, text, warp, delete_warp, clear, view, export or export_frames.")),
     }
     // Marks the project as changed so it is saved.
     let all = IRect::new(0, 0, st.doc.w as i32, st.doc.h as i32);
@@ -1789,6 +1816,18 @@ fn edit_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             }
             let (u, r) = st.doc.history_depth();
             Ok(text(json!({"ok": true, "steps": n, "history": {"undo": u, "redo": r}})))
+        }
+        "cut_to_layer" => {
+            use_layer(st, a)?;
+            let from = st.doc.active;
+            let name = string(a, "name").map(String::from).unwrap_or_else(|| format!("{} part", st.doc.layers[from].name));
+            let patch = a["patch"].as_bool().unwrap_or(true);
+            let grow = int(a, "grow").unwrap_or(2).clamp(0, 12) as usize;
+            let index = cut::cut_to_layer(&mut st.doc, from, &name, patch, grow)?;
+            st.doc.selection = None;
+            let all = IRect::new(0, 0, st.doc.w as i32, st.doc.h as i32);
+            st.doc.bump(all);
+            Ok(text(json!({"ok": true, "layer": index, "name": name, "patched": patch})))
         }
         "copy" | "cut" => {
             use_layer(st, a)?;

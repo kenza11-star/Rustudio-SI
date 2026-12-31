@@ -324,7 +324,8 @@ fn anim_json(d: &Drawing) -> J {
         .filter_map(|(i, l)| {
             let t = d.anim.tracks.get(&l.id)?;
             let keys = keys_json(t);
-            Some(json!({"layer": i, "pivot": t.pivot.map(|p| [p.0, p.1]), "parent": t.parent.and_then(|id| d.layer_index(id)), "keys": keys}))
+            let warps: Vec<J> = t.warps.iter().map(|(f, w)| json!([f, w.iter().flat_map(|p| [p.0, p.1]).collect::<Vec<f32>>()])).collect();
+            Some(json!({"warps": warps, "layer": i, "pivot": t.pivot.map(|p| [p.0, p.1]), "parent": t.parent.and_then(|id| d.layer_index(id)), "keys": keys}))
         })
         .collect();
     let effects: Vec<J> = d.anim.effects.iter().map(|e| json!([e.kind.name(), e.start, e.end, e.strength])).collect();
@@ -354,6 +355,11 @@ fn anim_from_json(d: &mut Drawing, v: &J) {
         let parent = index("parent").filter(|p| !d.anim.would_loop(id, *p));
         let mut track = Track { parent, pivot: t["pivot"][0].as_f64().zip(t["pivot"][1].as_f64()).map(|(x, y)| (x as f32, y as f32)), ..Track::default() };
         read_keys(&mut track, &t["keys"]);
+        for w in t["warps"].as_array().into_iter().flatten() {
+            let Some(frame) = w[0].as_u64().filter(|f| *f < MAX_FRAMES as u64) else { continue };
+            let n = |i: usize| w[1][i].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-4096.0, 4096.0) as f32;
+            track.warps.insert(frame as u32, std::array::from_fn(|k| (n(k * 2), n(k * 2 + 1))));
+        }
         d.anim.tracks.insert(id, track);
     }
     if v["camera"].is_array() {
@@ -587,6 +593,7 @@ mod tests {
         let t = d.anim.tracks.entry(b).or_default();
         t.parent = Some(a);
         t.pivot = Some((3.0, 4.0));
+        t.warps.insert(7, std::array::from_fn(|k| (k as f32, -1.5)));
         t.keys.insert(5, Pose { x: 2.5, rotate: 10.0, bend: 3.0, ease: Ease::Hold, ..Pose::default() });
         d.anim.tracks.entry(CAMERA).or_default().keys.insert(0, Pose { scale_x: 1.5, ..Pose::default() });
         d.anim.effects.push(Fx { kind: FxKind::Glitch, start: 2, end: 4, strength: 6.0 });
@@ -594,6 +601,7 @@ mod tests {
         let t = &back.anim.tracks[&back.layers[back.layers.len() - 1].id];
         assert_eq!((back.anim.frames, t.parent, t.pivot), (36, Some(back.layers[0].id), Some((3.0, 4.0))));
         assert_eq!(t.keys[&5], d.anim.tracks[&b].keys[&5]);
+        assert_eq!(t.warps, d.anim.tracks[&b].warps);
         assert_eq!((back.anim.effects.clone(), back.anim.tracks[&CAMERA].clone()), (d.anim.effects.clone(), d.anim.tracks[&CAMERA].clone()));
     }
 
