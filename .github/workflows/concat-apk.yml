@@ -23,7 +23,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
-      - run: cargo test --locked -p rustudio --lib -- drawing mcp:: workspace autosave:: native_loop::
+      - run: |
+          cargo test --locked -p rustudio --lib -- drawing mcp:: workspace autosave:: native_loop::
 
   rustudio:
     runs-on: ubuntu-latest
