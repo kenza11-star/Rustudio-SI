@@ -2411,18 +2411,34 @@ mod tests {
     }
 }
 
+#[cfg(target_os = "android")]
+use super::concat_extra;
+
 /// One request to the Concat engine. It answers `{result}` or `{error}`; a
 /// rendered frame comes back as a picture too.
 fn concat_request(a: &serde_json::Value) -> Result<ToolResult, String> {
     let request = a.get("request").filter(|r| r.is_object()).ok_or("request must be an object with a \"method\".")?;
     #[cfg(target_os = "android")]
     {
-        let reply = rustudio_core::android_ffi::concat_call(&request.to_string())?;
-        let reply: serde_json::Value = serde_json::from_str(&reply).map_err(|e| format!("Concat's reply did not read: {e}"))?;
+        let mut engine = |r: &serde_json::Value| -> Result<serde_json::Value, String> {
+            let reply = rustudio_core::android_ffi::concat_call(&r.to_string())?;
+            serde_json::from_str(&reply).map_err(|e| format!("Concat's reply did not read: {e}"))
+        };
+        match request.get("method").and_then(|m| m.as_str()) {
+            Some("rustudio.beats") => return concat_extra::beats(request, &mut engine).map(|j| ToolResult::json(&j)),
+            Some("rustudio.sheet") => {
+                let (note, png) = concat_extra::sheet(request, &mut engine)?;
+                let mut out = ToolResult::json(&note);
+                out.content.push(concat_extra::image_content(&png));
+                return Ok(out);
+            }
+            _ => {}
+        }
+        let reply = engine(request)?;
         let mut out = ToolResult::json(&reply);
         out.is_error = reply.get("error").is_some();
         if let Some(path) = reply.get("frame").and_then(|f| f.as_str()) {
-            out.content.push(frame_picture(path)?);
+            out.content.push(concat_extra::frame_picture(path)?);
         }
         Ok(out)
     }
@@ -2431,16 +2447,4 @@ fn concat_request(a: &serde_json::Value) -> Result<ToolResult, String> {
         let _ = request;
         Err("The Concat video editor is part of the Android app only.".into())
     }
-}
-
-/// A rendered frame, shrunk to at most 768 pixels a side, as MCP image content.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn frame_picture(path: &str) -> Result<serde_json::Value, String> {
-    let mut picture = image::open(path).map_err(|e| format!("The frame did not read: {e}"))?;
-    if picture.width().max(picture.height()) > 768 {
-        picture = picture.thumbnail(768, 768);
-    }
-    let rgba = picture.to_rgba8();
-    let png = crate::drawing::io::encode_png_fast(rgba.as_raw(), rgba.width() as usize, rgba.height() as usize)?;
-    Ok(serde_json::json!({"type": "image", "data": crate::drawing::b64::encode(&png), "mimeType": "image/png"}))
 }

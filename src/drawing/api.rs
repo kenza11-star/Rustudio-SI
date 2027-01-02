@@ -540,9 +540,22 @@ fn compare_json(st: &Studio, region: IRect, only: Option<usize>, r: &Reference) 
 fn view(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let region = region_arg(&st.doc, a)?;
     let source = string(a, "source").unwrap_or("canvas");
-    if !matches!(source, "canvas" | "reference" | "overlay" | "diff" | "side_by_side") {
-        return Err(format!("source is canvas, reference, overlay, diff or side_by_side, not \"{source}\"."));
+    if !matches!(source, "canvas" | "reference" | "overlay" | "diff" | "side_by_side" | "reference_lines") {
+        return Err(format!("source is canvas, reference, overlay, diff, side_by_side or reference_lines, not \"{source}\"."));
     }
+    let (mirrored, gray) = (boolean(a, "flip") == Some(true), boolean(a, "values") == Some(true));
+    if (mirrored || gray) && !matches!(source, "canvas" | "reference") {
+        return Err("flip and values work with source canvas or reference.".into());
+    }
+    // Applied before the grid, so its numbers stay readable.
+    let study = |img: &mut Vec<u8>, w: usize| {
+        if gray {
+            viewfx::values(img);
+        }
+        if mirrored {
+            viewfx::flip(img, w);
+        }
+    };
     let max_size = int(a, "max_size").unwrap_or(768).clamp(64, 2048) as usize;
     let panel_cap = if source == "side_by_side" { max_size.min(1000) } else { max_size };
     let only = layer_ref(st, a)?;
@@ -551,7 +564,7 @@ fn view(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let target = (panel_cap as f32 / rw.max(rh) as f32).min(8.0);
     let (ow, oh) = (((rw as f32 * target).round() as usize).max(1), ((rh as f32 * target).round() as usize).max(1));
     let grid = int(a, "grid").unwrap_or(0);
-    let labels = boolean(a, "labels") != Some(false);
+    let labels = boolean(a, "labels") != Some(false) && !mirrored;
     let with_grid = |img: &mut Vec<u8>| {
         if grid >= 4 {
             viewfx::grid(img, ow, oh, region, grid.min(100_000) as i32, labels);
@@ -562,6 +575,13 @@ fn view(st: &mut Studio, a: &J) -> R<Vec<J>> {
     let (img, iw, ih) = match (source, r) {
         ("reference", Some(r)) => {
             let mut p = r.render(cw, ch, region, ow, oh);
+            study(&mut p, ow);
+            with_grid(&mut p);
+            (p, ow, oh)
+        }
+        ("reference_lines", Some(r)) => {
+            let mut p = render_canvas(&st.doc, region, target, ow, oh, only, false);
+            viewfx::edge_lines(&mut p, &r.render(cw, ch, region, ow, oh), ow, oh);
             with_grid(&mut p);
             (p, ow, oh)
         }
@@ -594,6 +614,7 @@ fn view(st: &mut Studio, a: &J) -> R<Vec<J>> {
         }
         _ => {
             let mut p = render_canvas(&st.doc, region, target, ow, oh, only, true);
+            study(&mut p, ow);
             with_grid(&mut p);
             (p, ow, oh)
         }
@@ -2211,6 +2232,21 @@ mod tests {
     // ── reference workflow ───────────────────────────────────────────────────
 
     /// 64 x 48: blue background, a red disc in the middle.
+    #[test]
+    fn study_views_flip_posterize_and_trace() {
+        let mut px = vec![255u8, 0, 0, 255, 0, 0, 255, 255];
+        viewfx::flip(&mut px, 2);
+        assert_eq!(&px[..4], &[0, 0, 255, 255]);
+        viewfx::values(&mut px);
+        assert_eq!(&px[..4], &[32, 32, 32, 255]);
+        // A hard black/white edge down the middle is traced in red.
+        let reference: Vec<u8> = (0..8 * 8).flat_map(|i| if i % 8 < 4 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+        let mut under = vec![255u8; 8 * 8 * 4];
+        viewfx::edge_lines(&mut under, &reference, 8, 8);
+        assert_eq!(&under[(3 * 8 + 3) * 4..][..4], &[230, 40, 40, 255]);
+        assert_eq!(&under[(3 * 8 + 1) * 4..][..4], &[255; 4]);
+    }
+
     fn scene_png() -> String {
         let (w, h) = (64usize, 48usize);
         let mut px = Vec::new();

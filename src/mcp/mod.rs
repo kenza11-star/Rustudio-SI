@@ -26,6 +26,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
 mod bee;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod concat_extra;
 mod concat_help;
 mod exec;
 mod policy;

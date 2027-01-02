@@ -174,6 +174,46 @@ pub fn overlay(a: &[u8], b: &[u8], t: f32) -> Vec<u8> {
 }
 
 /// Two pictures of the same size next to each other with a gap between. Returns the sheet and its width.
+/// Mirrors a picture left to right: a fresh eye for lopsided faces and poses.
+pub fn flip(img: &mut [u8], w: usize) {
+    for row in img.chunks_exact_mut(w * 4) {
+        for x in 0..w / 2 {
+            for c in 0..4 {
+                row.swap(x * 4 + c, (w - 1 - x) * 4 + c);
+            }
+        }
+    }
+}
+
+fn luma(p: &[u8]) -> i32 {
+    // Transparent counts as white paper.
+    let a = p[3] as i32;
+    let l = (p[0] as i32 * 30 + p[1] as i32 * 59 + p[2] as i32 * 11) / 100;
+    (l * a + 255 * (255 - a)) / 255
+}
+
+/// Four flat grays, to judge light and shadow without colour getting in the way.
+pub fn values(img: &mut [u8]) {
+    for p in img.chunks_exact_mut(4) {
+        let v = [32u8, 96, 176, 240][(luma(p) / 64).clamp(0, 3) as usize];
+        p.copy_from_slice(&[v, v, v, 255]);
+    }
+}
+
+/// Paints the edges found in `reference` over `under` in red.
+pub fn edge_lines(under: &mut [u8], reference: &[u8], w: usize, h: usize) {
+    let at = |x: usize, y: usize| luma(&reference[(y * w + x) * 4..]);
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w - 1 {
+            let gx = at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
+            let gy = at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
+            if gx.abs() + gy.abs() > 160 {
+                under[(y * w + x) * 4..][..4].copy_from_slice(&[230, 40, 40, 255]);
+            }
+        }
+    }
+}
+
 pub fn side_by_side(a: &[u8], b: &[u8], w: usize, h: usize, gap: usize) -> (Vec<u8>, usize) {
     let sw = w * 2 + gap;
     let mut out = vec![128u8; sw * h * 4];
