@@ -145,7 +145,7 @@ fun RustudioMusicDialog(onDismiss: () -> Unit, onPick: (File) -> Unit) {
     fun search() {
         if (!online) return phone()
         if (query.isBlank()) return
-        run {
+        work {
             note = "Mencari..."
             songs = withContext(Dispatchers.IO) { RustudioSongs.search(query, 1) }
             note = if (songs.isEmpty()) "Tidak ketemu. Coba kata lain." else "Lagu berlisensi bebas. Cantumkan kredit di videomu."
