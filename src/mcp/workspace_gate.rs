@@ -410,6 +410,10 @@ mod tests {
         // Off the phone there is no Concat engine, and the tool says so.
         let on = call(ed, &ctx, "motion_concat", ask);
         assert!(on.is_error && on.summary().contains("Android"), "{}", on.summary());
+        for args in [json!({}), json!({"name": "edit.apply"}), json!({"name": "Command"})] {
+            let r = call(ed, &ctx, "motion_help", args);
+            assert!(!r.is_error && r.summary().len() > 20, "{}", r.summary());
+        }
         for wrong in ["draw_info", "get_tree"] {
             let r = call(ed, &ctx, wrong, json!({"path": "Workspace"}));
             assert!(r.is_error && r.summary().contains("not the active workspace"), "{wrong}: {}", r.summary());

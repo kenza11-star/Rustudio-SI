@@ -47,6 +47,17 @@ sub(gradle, 'if (hasEngineBindings) java.srcDir("src/native/java")',
 sub(main / "java/app/concat/editor/ConcatApplication.kt", "private val engine: Result<EngineBridge>", "val engine: Result<EngineBridge>")
 shutil.copy(here / "RustudioBridge.kt", main / "java/app/concat/editor/RustudioBridge.kt")
 
+# An open editor shows what an agent changes through MCP.
+model = main / "java/app/concat/editor/ui/editor/EditorViewModel.kt"
+sub(model, "import app.concat.editor.R\n", "import app.concat.editor.R\nimport app.concat.editor.RustudioBridge\n")
+anchor = "        // Scrubs, the latest one only: a drag sends far more than a frame can show.\n"
+sub(model, anchor, """        viewModelScope.launch {
+            RustudioBridge.changed.collect { changed ->
+                if (changed == path) change("MCP") { api.get(path) }
+            }
+        }
+""" + anchor)
+
 # RuStudio's native libraries and bundled resources.
 for abi in (stage / "lib").iterdir():
     out = main / "jniLibs" / abi.name

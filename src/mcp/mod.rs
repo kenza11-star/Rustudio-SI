@@ -26,6 +26,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
 mod bee;
+mod concat_help;
 mod exec;
 mod policy;
 mod journal;

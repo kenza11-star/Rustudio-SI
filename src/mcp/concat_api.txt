@@ -1,0 +1,2716 @@
+@@ version
+// The API's version, the build behind it, and what that build
+// serves. The one method to call first: its reply's `capabilities`
+// names the transports and optional features this server has, so a
+// caller knows what to ask for before it asks.
+#[serde(rename = "version")]
+Version,
+@@ project.create
+
+// Creates a project folder under `location`, named `name`, and opens
+// it. Refuses a folder that already holds a project.
+#[serde(rename = "project.create")]
+ProjectCreate {
+// The directory the project folder is made in.
+location: String,
+// The project's name; the folder is named after it.
+name: String,
+// Frame and rate; 1080p at 30 when absent.
+#[serde(default)]
+video: Option<VideoSettings>,
+},
+@@ project.open
+// Opens a project folder. Opening one already open returns its state
+// as it stands, edits and all.
+#[serde(rename = "project.open")]
+ProjectOpen {
+// The project folder.
+path: String,
+},
+@@ project.close
+// Closes an open project, saving first when asked. Unsaved edits are
+// dropped otherwise.
+#[serde(rename = "project.close")]
+ProjectClose {
+// The project folder.
+path: String,
+// Whether to write the document before closing.
+#[serde(default)]
+save: bool,
+},
+@@ project.list
+// The projects this machine opened most recently, newest first.
+#[serde(rename = "project.list")]
+ProjectList,
+@@ project.get
+// The state of an open project.
+#[serde(rename = "project.get")]
+ProjectGet {
+// The project folder.
+path: String,
+},
+@@ project.document
+// The document exactly as a save would write it.
+#[serde(rename = "project.document")]
+ProjectDocument {
+// The project folder.
+path: String,
+},
+@@ project.save
+// Writes the document to the project folder.
+#[serde(rename = "project.save")]
+ProjectSave {
+// The project folder.
+path: String,
+// A new name for the project, when renaming.
+#[serde(default)]
+name: Option<String>,
+},
+@@ project.setVideo
+// Sets the active timeline's frame and rate, as an undoable edit.
+#[serde(rename = "project.setVideo")]
+ProjectSetVideo {
+// The project folder.
+path: String,
+// The frame and rate.
+video: VideoSettings,
+},
+@@ edit.apply
+
+// Applies one edit command. The command's own notes say what each
+// does; a refusal comes back as the sentence the window would show.
+#[serde(rename = "edit.apply")]
+EditApply {
+// The project folder.
+path: String,
+// The edit. Boxed because a command is the largest thing a
+// request carries; the JSON is the command as it is.
+command: Box<Command>,
+},
+@@ edit.undo
+// Steps the history back one edit.
+#[serde(rename = "edit.undo")]
+EditUndo {
+// The project folder.
+path: String,
+},
+@@ edit.redo
+// Steps the history forward one edit.
+#[serde(rename = "edit.redo")]
+EditRedo {
+// The project folder.
+path: String,
+},
+@@ media.probe
+
+// Reports what is inside a media file without touching any project.
+#[serde(rename = "media.probe")]
+MediaProbe {
+// The file.
+path: String,
+},
+@@ media.import
+// Probes a file and adds it to a project's bin: what dropping a file
+// on the window does. A path already in the bin is a no-op.
+#[serde(rename = "media.import")]
+MediaImport {
+// The project folder.
+path: String,
+// The file to import.
+file: String,
+},
+@@ catalogue.list
+
+// Every effect package the build knows, with its parameters, so a
+// caller can build a valid chain without reading a manifest.
+#[serde(rename = "catalogue.list")]
+CatalogueList {
+// Restrict to one kind: "effect", "filter", "audio", "transition"
+// or "generator".
+#[serde(default)]
+kind: Option<String>,
+},
+@@ template.list
+
+// The template library.
+#[serde(rename = "template.list")]
+TemplateList,
+@@ template.instantiate
+// Makes a project from a template with every slot filled, and opens
+// it. Every slot must be filled; a set that leaves one empty makes
+// nothing.
+#[serde(rename = "template.instantiate")]
+TemplateInstantiate {
+// The template bundle folder.
+template: String,
+// The directory the project folder is made in.
+location: String,
+// The project's name.
+name: String,
+// The file for each slot.
+fills: Vec<Fill>,
+},
+@@ template.save
+// Packs an open project into a new template bundle.
+#[serde(rename = "template.save")]
+TemplateSave {
+// The project folder.
+path: String,
+// The template's name.
+name: String,
+},
+@@ export.run
+
+// Renders an open project's active timeline to a file, exactly as
+// the window's Export does: cutouts analysed, stabilized clips'
+// camera shake measured, titles painted, then the
+// frame loop and the mix. Returns at once with the job's name; the
+// render runs on its own thread and reports through [`Event`]s, ending
+// in [`Event::ExportDone`] or [`Event::ExportFailed`]. One export runs
+// at a time; a second is refused as [`ErrorCode::Busy`].
+#[serde(rename = "export.run")]
+ExportRun {
+// The project folder.
+path: String,
+// How to render it.
+#[serde(flatten)]
+spec: ExportSpec,
+},
+@@ export.cancel
+// Stops a running export at its next frame. The job then ends with
+// [`Event::ExportFailed`] carrying [`ErrorCode::Cancelled`].
+#[serde(rename = "export.cancel")]
+ExportCancel {
+// The job [`Started`] named.
+job: String,
+},
+@@ export.status
+// How a job stands: running and how far along, or how it ended. The
+// same news the events carry, for a caller that was not listening
+// when it came; the last few finished jobs are remembered.
+#[serde(rename = "export.status")]
+ExportStatus {
+// The job [`Started`] named.
+job: String,
+},
+@@ captions.transcribe
+// Hears what is said in one clip, with a speech model that is
+// installed, as a job: [`Event::CaptionsProgress`] as it goes, ending
+// in [`Event::CaptionsDone`] with what was heard or
+// [`Event::CaptionsFailed`]. Nothing is placed yet:
+// [`Request::CaptionsPlace`] does that, so the words can be read and
+// corrected first. One transcription runs at a time.
+#[serde(rename = "captions.transcribe")]
+CaptionsTranscribe {
+// The project folder.
+path: String,
+// The clip whose sound is heard: a video or a sound clip.
+clip_id: String,
+// The speech model's id, as the models list names it.
+model: String,
+// The language spoken, as a code ("en", "pt"); found by ear when
+// absent. An English-only model ignores it.
+#[serde(default)]
+language: Option<String>,
+},
+@@ captions.place
+// Puts heard words on the timeline as captions over their clip, each
+// a title where it was said, its words timed: one undo step. Where
+// the segments carry their words, the words are laid into captions
+// afresh as the style's layout says - or `layout`, over it - whatever
+// segments they came in; segments without words are placed as they
+// are.
+#[serde(rename = "captions.place")]
+CaptionsPlace {
+// The project folder.
+path: String,
+// The clip the words were heard in.
+clip_id: String,
+// What was heard, as [`Event::CaptionsDone`] gave it or corrected.
+segments: Vec<CaptionSegment>,
+// "top", "middle" or "bottom"; bottom when absent.
+#[serde(default)]
+placement: Option<String>,
+// "small", "medium" or "large"; medium when absent.
+#[serde(default)]
+size: Option<String>,
+// The style, as [`Request::CaptionsStyles`] names one
+// ("concat.classic", "concat.pop", ...); classic when absent.
+#[serde(default)]
+style: Option<String>,
+// How the words are laid on screen, over the style's own layout;
+// the style's when absent.
+#[serde(default)]
+layout: Option<CaptionLayoutChange>,
+},
+@@ captions.styles
+// Every caption style, the built-in ones first and then those
+// installed, each with its layout, its look - its words' looks
+// included - and a card picturing it, for `captions.place`'s `style`.
+#[serde(rename = "captions.styles")]
+CaptionsStyles {
+// The language the names and the cards' lines are in, by code
+// ("fr", "pt-BR"); English when absent or when a style has none
+// in it.
+#[serde(default)]
+language: Option<String>,
+},
+@@ captions.import
+// Puts a SubRip (`.srt`) file's subtitles on the timeline as captions
+// where the file times them, as the window's Import subtitles does:
+// one undo step. A file that is not UTF-8 is read as best it can be.
+#[serde(rename = "captions.import")]
+CaptionsImport {
+// The project folder.
+path: String,
+// The `.srt` file to read.
+file: String,
+// "top", "middle" or "bottom"; bottom when absent.
+#[serde(default)]
+placement: Option<String>,
+// "small", "medium" or "large"; medium when absent.
+#[serde(default)]
+size: Option<String>,
+},
+@@ captions.list
+// Every caption on the caption lanes of the timeline showing, or of
+// one of them, in time order: each with its words, their times on the
+// timeline and which are keywords, and the clip it was heard in.
+#[serde(rename = "captions.list")]
+CaptionsList {
+// The project folder.
+path: String,
+// One caption lane; every one when absent.
+#[serde(default)]
+lane_id: Option<String>,
+},
+@@ captions.edit
+// A caption list's edits, in order, as one undo step: new text, a
+// split before a word, a join with the next, a move, a keyword, a
+// find and replace, a delete. Answers with the project and how many
+// places a replace replaced.
+#[serde(rename = "captions.edit")]
+CaptionsEdit {
+// The project folder.
+path: String,
+// The edits.
+edits: Vec<CaptionEditOp>,
+},
+@@ captions.cancel
+// Stops the running transcription. Its job then ends with
+// [`Event::CaptionsFailed`] carrying [`ErrorCode::Cancelled`].
+#[serde(rename = "captions.cancel")]
+CaptionsCancel {
+// The job [`Started`] named.
+job: String,
+},
+@@ media.filmstrip
+// A strip of `count` pictures from a video file, side by side at
+// `height` pixels, evenly across `from`..`to` seconds of it (the whole
+// file when absent): what a clip's body on a timeline is tiled with.
+// A tile that will not decode takes its nearest neighbour's picture.
+#[serde(rename = "media.filmstrip")]
+MediaFilmstrip {
+// The video file.
+file: String,
+// Seconds into it where the strip starts; 0 when absent.
+#[serde(default)]
+from: Option<f64>,
+// Seconds into it where the strip ends; its end when absent.
+#[serde(default)]
+to: Option<f64>,
+// How many pictures, 1 to 60.
+count: u32,
+// Their height in pixels, 16 to 240.
+height: u32,
+},
+@@ media.peaks
+// The loudness outline of a file's sound: the lowest and highest
+// sample in each slice of it, `per_second` slices a second, what a
+// waveform is drawn from. Cached in the project's folder when `path`
+// names an open project.
+#[serde(rename = "media.peaks")]
+MediaPeaks {
+// The open project whose cache keeps the outline, if any.
+#[serde(default)]
+path: Option<String>,
+// The file.
+file: String,
+// Which of its sound streams, by index; the first when absent.
+#[serde(default)]
+stream: Option<u32>,
+// Slices a second, 1 to the file's own resolution; 20 when absent.
+#[serde(default)]
+per_second: Option<f32>,
+},
+@@ project.cover
+// The project's cover as a PNG: the picture `edit.apply` `setCover`
+// chose, the frame it names, or with none a frame early in the edit.
+// What a projects screen's card and a phone's cover square show.
+#[serde(rename = "project.cover")]
+ProjectCover {
+// The project folder.
+path: String,
+// The file to write.
+output: String,
+// Picture width; the timeline's when absent.
+#[serde(default)]
+width: Option<u32>,
+// Picture height; the timeline's when absent.
+#[serde(default)]
+height: Option<u32>,
+},
+@@ clips.bounds
+// Where each title and shape is drawn, as the painter measured it:
+// what a transform box is drawn from, so it sits on the words rather
+// than on a guess at them. Sizes are before the clip's own scale.
+#[serde(rename = "clips.bounds")]
+ClipsBounds {
+// The project folder.
+path: String,
+},
+@@ shapes.list
+// The Stickers page: every figure card, in order, each with the look
+// it places. A caller lays one with `edit.apply` `addShapeClip`, the
+// card's `style` as the command's, so it lands as the window's would.
+#[serde(rename = "shapes.list")]
+ShapesList,
+@@ models.list
+// Every speech model on offer, for hearing (captions) and for reading
+// aloud (speech), whether each is downloaded, and the voices.
+#[serde(rename = "models.list")]
+ModelsList,
+@@ models.download
+// Downloads one model, as a job: [`Event::ModelsProgress`] as the
+// bytes come, ending in [`Event::ModelsDone`] or
+// [`Event::ModelsFailed`]. One download of each kind runs at a time.
+#[serde(rename = "models.download")]
+ModelsDownload {
+// "transcriber" (captions) or "speech".
+kind: String,
+// The model's id, as [`Request::ModelsList`] names it.
+id: String,
+},
+@@ models.delete
+// Removes a downloaded model, unless it is in use.
+#[serde(rename = "models.delete")]
+ModelsDelete {
+// "transcriber" or "speech".
+kind: String,
+// The model's id.
+id: String,
+},
+@@ speech.speak
+// Reads text aloud into a sound file in the project's folder, as a
+// job: [`Event::SpeechProgress`] as it goes, ending in
+// [`Event::SpeechDone`] with the file, or [`Event::SpeechFailed`].
+// Nothing is placed: import the file and put it on the timeline.
+#[serde(rename = "speech.speak")]
+SpeechSpeak {
+// The project folder, where the file lands.
+path: String,
+// What to say.
+text: String,
+// The speech model's id.
+model: String,
+// The voice's id, one the model's family reads with.
+voice: i32,
+// Speaking rate, 1.0 the voice's own; 1.0 when absent.
+#[serde(default)]
+speed: Option<f32>,
+},
+@@ speech.cancel
+// Stops the running reading. Its job then ends with
+// [`Event::SpeechFailed`] carrying [`ErrorCode::Cancelled`].
+#[serde(rename = "speech.cancel")]
+SpeechCancel {
+// The job [`Started`] named.
+job: String,
+},
+@@ clips.freeze
+
+// Holds the picture a video or image clip shows at `time`: the clip
+// is split there and the still laid between its halves, the rest of
+// its lane moved on by the hold - one undo step. A video's frame is
+// written into the project's cache first. In the reply's view, the
+// hold is the clip on that lane that starts at `time`.
+#[serde(rename = "clips.freeze")]
+ClipsFreeze {
+// The project folder.
+path: String,
+// The video or image clip.
+clip_id: String,
+// The timeline instant to hold, in seconds; strictly inside the
+// clip.
+time: f64,
+// How long the hold lasts, in seconds; 1 when absent.
+#[serde(default)]
+duration: Option<f64>,
+},
+@@ clips.replace
+// Points a clip at another file, probed the way an import is: the
+// clip keeps its place, length, effects and look, and shows the new
+// file from the same in-point (or from its start, when the new file is
+// shorter than that) - one undo step.
+#[serde(rename = "clips.replace")]
+ClipsReplace {
+// The project folder.
+path: String,
+// The clip.
+clip_id: String,
+// The new file.
+file: String,
+},
+@@ clips.reverse
+// Writes the span a video or sound clip shows of its file backwards,
+// into the project's cache, as a job: [`Event::ReverseProgress`] as it
+// goes, ending in [`Event::ReverseDone`] or [`Event::ReverseFailed`].
+// The clip is not touched yet: [`Request::ClipsUseReversed`] points it
+// at the copy. The file imported is never changed, and a span written
+// before is found again rather than written twice. One reverse runs
+// at a time.
+#[serde(rename = "clips.reverse")]
+ClipsReverse {
+// The project folder.
+path: String,
+// The video or sound clip.
+clip_id: String,
+},
+@@ clips.useReversed
+// Points a clip at the reversed copy [`Event::ReverseDone`] named, its
+// in-point at the copy's start: one undo step. Refused when the clip
+// has moved on its file since the reverse began - the copy then covers
+// a span the clip no longer shows, and the reverse is asked again.
+#[serde(rename = "clips.useReversed")]
+ClipsUseReversed {
+// The project folder.
+path: String,
+// The clip the reverse was asked for.
+clip_id: String,
+// The copy, as [`Event::ReverseDone`] gave it.
+file: String,
+// The in-point the copy was written from, as the event gave it.
+source_start: f64,
+// The seconds of file the copy covers, as the event gave it.
+covered: f64,
+},
+@@ reverse.cancel
+// Stops the running reverse. Its job then ends with
+// [`Event::ReverseFailed`] carrying [`ErrorCode::Cancelled`].
+#[serde(rename = "reverse.cancel")]
+ReverseCancel {
+// The job [`Started`] named.
+job: String,
+},
+@@ preview.frame
+
+// Composites the true frame at one instant. Written as a PNG to
+// `output` when there is one, and handed back inline as a
+// [`Picture`] otherwise, for a caller on the far side of a socket.
+#[serde(rename = "preview.frame")]
+PreviewFrame {
+// The project folder.
+path: String,
+// The timeline instant, in seconds.
+time: f64,
+// The file to write; absent means the picture comes back inline.
+#[serde(default)]
+output: Option<String>,
+// Frame width; the timeline's when absent.
+#[serde(default)]
+width: Option<u32>,
+// Frame height; the timeline's when absent.
+#[serde(default)]
+height: Option<u32>,
+},
+@@ Fill
+// One template slot and the file that takes it.
+#[serde(rename_all = "camelCase")]
+pub struct Fill {
+// The placeholder's media id in the template.
+pub media_id: String,
+// The file to put there; probed on the way in.
+pub file: String,
+}
+@@ ExportSpec
+// How an export is rendered. Everything but the output is optional and
+// defaults to what the window's sheet defaults to.
+#[serde(rename_all = "camelCase")]
+pub struct ExportSpec {
+// The file to write.
+pub output: String,
+// Constant rate factor; lower is better and bigger. 20 when absent.
+#[serde(default)]
+pub crf: Option<u8>,
+// The x264 preset name. "medium" when absent.
+#[serde(default)]
+pub preset: Option<String>,
+// Output width; the timeline's when absent.
+#[serde(default)]
+pub width: Option<u32>,
+// Output height; the timeline's when absent.
+#[serde(default)]
+pub height: Option<u32>,
+// Frame rate numerator; the timeline's when absent.
+#[serde(default)]
+pub rate_num: Option<i64>,
+// Frame rate denominator; the timeline's when absent.
+#[serde(default)]
+pub rate_den: Option<i64>,
+// "h264", "hevc" or "av1". H.264 when absent - HEVC for an HDR file,
+// which H.264 does not carry.
+#[serde(default)]
+pub codec: Option<String>,
+// Ten bits a channel. Eight when absent.
+#[serde(default)]
+pub ten_bit: Option<bool>,
+// "limited" (16-235, what every player and YouTube expect) or "full"
+// (0-255, for screen content bound for a PC player that reads the
+// tag). Limited when absent.
+// https://github.com/jub0t/Concat/issues/103
+#[serde(default)]
+pub color_range: Option<String>,
+// For an HDR timeline: written as HDR, its own HLG or PQ in ten bits
+// (true, the default), or tone-mapped to SDR (false). Nothing for an
+// SDR timeline.
+#[serde(default)]
+pub hdr: Option<bool>,
+}
+@@ EditorView
+// The project as it stands after a change: the document in its file's
+// form, whether there is something to undo or redo, the settings, and
+// the id a creating command made.
+#[serde(rename_all = "camelCase")]
+pub struct EditorView {
+// The whole document, as its file writes it.
+pub project: Value,
+// Whether there is something to undo.
+pub can_undo: bool,
+// Whether there is something to redo.
+pub can_redo: bool,
+// The project's name and the frame of the timeline showing.
+pub settings: SettingsView,
+// The id a creating command minted, if any.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub created_id: Option<String>,
+}
+@@ SettingsView
+// The session's settings, as a caller reads them.
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+// Project name.
+pub name: String,
+// Output width in pixels.
+pub width: u32,
+// Output height in pixels.
+pub height: u32,
+// Frame rate numerator.
+pub rate_num: i64,
+// Frame rate denominator.
+pub rate_den: i64,
+}
+@@ CaptionInfo
+// One caption, as [`Request::CaptionsList`] lists it.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionInfo {
+// The caption: a text clip.
+pub id: String,
+// Its caption lane.
+pub lane_id: String,
+// Seconds on the timeline.
+pub start: f64,
+// Seconds on the timeline.
+pub end: f64,
+// What it says.
+pub text: String,
+// Its words as whitespace parts them, counted from zero as
+// `captions.edit` counts them.
+pub words: Vec<CaptionWordInfo>,
+// The clip it was heard in, which it moves, trims and splits with;
+// absent for one placed by hand, from a script or from a file.
+#[serde(skip_serializing_if = "Option::is_none", default)]
+pub heard_in: Option<String>,
+}
+@@ CaptionWordInfo
+// One word of a caption.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionWordInfo {
+// The word, with the punctuation that touches it.
+pub text: String,
+// Seconds on the timeline where it starts being said, where known.
+#[serde(skip_serializing_if = "Option::is_none", default)]
+pub start: Option<f64>,
+// Seconds on the timeline where it has been said, where known.
+#[serde(skip_serializing_if = "Option::is_none", default)]
+pub end: Option<f64>,
+// Drawn in its caption's keyword look.
+pub keyword: bool,
+}
+@@ CaptionEditOp
+// One edit of [`Request::CaptionsEdit`]. Words are counted from zero as
+// [`CaptionInfo::words`] lists them.
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum CaptionEditOp {
+// New words for a caption, each word keeping its time where the
+// words are as many as before, and each word still there otherwise.
+SetText {
+// The caption.
+id: String,
+// Its words; not blank.
+text: String,
+},
+// The caption cut in two before a word: the second part starts where
+// that word is said.
+Split {
+// The caption.
+id: String,
+// The word the second part starts with; not the first.
+at_word: usize,
+},
+// The caption joined with the next on its lane.
+Merge {
+// The first caption.
+id: String,
+},
+// Captions moved along their lanes; a caption moved is placed by
+// hand, and no longer moves with the clip it was heard in.
+Shift {
+// The captions.
+ids: Vec<String>,
+// Seconds; later above zero.
+seconds: f64,
+},
+// A word marked as a keyword, or not.
+SetKeyword {
+// The caption.
+id: String,
+// The word.
+word: usize,
+// A keyword.
+on: bool,
+},
+// `find` replaced by `with` in every caption, or those of one lane.
+Replace {
+// What to find; not empty.
+find: String,
+// What to put in its place.
+with: String,
+// Upper and lower case told apart.
+#[serde(default)]
+match_case: bool,
+// Only where it is a whole word.
+#[serde(default)]
+whole_word: bool,
+// One caption lane; every one when absent.
+#[serde(default)]
+lane_id: Option<String>,
+},
+// Captions taken away.
+Delete {
+// The captions.
+ids: Vec<String>,
+},
+}
+@@ CaptionsEdited
+// [`Request::CaptionsEdit`]'s answer: the project, and how many places
+// its replaces replaced.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionsEdited {
+// The project after the edits.
+#[serde(flatten)]
+pub view: EditorView,
+// How many places the edits' replaces replaced; zero without one.
+pub replaced: usize,
+}
+@@ Reply
+// What a request hands back. Serialised as the payload alone: the variant
+// is implied by the method, so a caller that sent `project.get` reads an
+// editor view and nothing wraps it.
+#[serde(untagged)]
+pub enum Reply {
+// [`Request::Version`].
+Version(VersionInfo),
+// The project after a change, or as it stands.
+View(Box<EditorView>),
+// [`Request::ProjectList`].
+Projects(Vec<ProjectInfo>),
+// [`Request::ProjectDocument`].
+Document(Value),
+// [`Request::MediaProbe`].
+Media(MediaSummary),
+// [`Request::CatalogueList`].
+Packages(Vec<PackageInfo>),
+// [`Request::TemplateList`].
+Templates(Vec<TemplateInfo>),
+// [`Request::TemplateSave`].
+Template(TemplateInfo),
+// [`Request::ExportRun`]: the job that is now running.
+Started(Started),
+// [`Request::ExportStatus`].
+Job(JobStatus),
+// [`Request::PreviewFrame`] with an output: the file written.
+Written(Written),
+// [`Request::PreviewFrame`] without one: the picture itself.
+Picture(Picture),
+// Methods with nothing to say beyond having worked.
+Done(Done),
+// [`Request::ModelsList`].
+Models(ModelsInfo),
+// [`Request::ShapesList`].
+Shapes(Vec<ShapeCard>),
+// [`Request::CaptionsStyles`].
+CaptionStyles(Vec<CaptionStyleInfo>),
+// [`Request::ClipsBounds`].
+Bounds(Vec<ClipBounds>),
+// [`Request::MediaPeaks`].
+Peaks(PeaksInfo),
+// [`Request::CaptionsList`].
+Captions(Vec<CaptionInfo>),
+// [`Request::CaptionsEdit`].
+CaptionsEdited(Box<CaptionsEdited>),
+}
+@@ ClipBounds
+// One title's or shape's painted block, in fractions of the frame, before
+// the clip's scale, stretch and turn - the caller applies its placement,
+// keyed or live, as the compositor does.
+#[serde(rename_all = "camelCase")]
+pub struct ClipBounds {
+// The text or shape clip.
+pub clip_id: String,
+// The block's width, a fraction of the frame's width.
+pub width: f64,
+// The block's height, a fraction of the frame's height.
+pub height: f64,
+// Where the block's centre sits from the clip's position, a fraction
+// of the frame's width: zero for a title, whichever way its lines are
+// aligned. It scales and turns with the clip.
+pub offset_x: f64,
+// The same down the frame, a fraction of its height.
+pub offset_y: f64,
+}
+@@ ShapeCard
+// One card on the Stickers page.
+#[serde(rename_all = "camelCase")]
+pub struct ShapeCard {
+// The card's id, stable: what `ShapeStyle` names as a preset.
+pub id: String,
+// The look the card places, for `addShapeClip`'s `style`.
+pub style: ShapeStyle,
+}
+@@ PeaksInfo
+// A sound's loudness outline: one slice each `1 / per_second` seconds.
+#[serde(rename_all = "camelCase")]
+pub struct PeaksInfo {
+// The lowest sample in each slice, in -1..0.
+pub min: Vec<f32>,
+// The highest sample in each slice, in 0..1.
+pub max: Vec<f32>,
+// Slices a second.
+pub per_second: f32,
+}
+@@ ModelsInfo
+// The speech models and voices on offer.
+#[serde(rename_all = "camelCase")]
+pub struct ModelsInfo {
+// Models that hear speech, for captions.
+pub transcribers: Vec<ModelInfo>,
+// Models that read text aloud.
+pub speech: Vec<ModelInfo>,
+// The voices the speech models read with.
+pub voices: Vec<VoiceItem>,
+}
+@@ ModelInfo
+// One speech model.
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+// The id to download, delete and run it by.
+pub id: String,
+// Its name, for a person.
+pub label: String,
+// One line on what it trades away.
+pub blurb: String,
+// The family of voices it reads with: "chatterbox" or "system"; empty
+// for a transcriber.
+pub family: String,
+// Whether it understands English alone (transcribers).
+pub english_only: bool,
+// About how much it downloads, in bytes.
+pub size_bytes: u64,
+// Whether it is on this machine and ready.
+pub downloaded: bool,
+}
+@@ VoiceItem
+// One voice a speech model reads with.
+#[serde(rename_all = "camelCase")]
+pub struct VoiceItem {
+// The id [`Request::SpeechSpeak`] takes.
+pub id: i32,
+// Its name.
+pub name: String,
+// The family of models that read with it.
+pub family: String,
+}
+@@ VersionInfo
+// The build and the contract it speaks.
+#[serde(rename_all = "camelCase")]
+pub struct VersionInfo {
+// [`API_VERSION`].
+pub api_version: String,
+// The Concat build.
+pub concat: String,
+// Where this machine keeps recents, templates and models.
+pub dirs: Dirs,
+// What this build serves, as names a caller tests for membership:
+// what the API itself provides in every build, `events`, and what
+// only some builds do, `gpu` when frames composite on one; then what
+// the transport around it adds, `json-rpc` and `unix-socket` for
+// each of the socket transports listening. A name absent from
+// the list is not served, whatever the build; a name added later is
+// not a version bump, so a caller ignores names it does not know.
+pub capabilities: Vec<String>,
+}
+@@ Dirs
+// The app's directories, as paths.
+#[serde(rename_all = "camelCase")]
+pub struct Dirs {
+// Small state: recents, settings, the template library.
+pub config: String,
+// Large state: downloaded models, painted titles.
+pub data: String,
+}
+@@ Written
+// A file the API wrote.
+#[serde(rename_all = "camelCase")]
+pub struct Written {
+// The file's path.
+pub path: String,
+// Its picture size.
+pub width: u32,
+// Its picture size.
+pub height: u32,
+}
+@@ Started
+// A job the API has begun. Every event about it carries `job`.
+#[serde(rename_all = "camelCase")]
+pub struct Started {
+// The job's name, unique for the life of the API: "j1", "j2", ...
+pub job: String,
+// The project it works on.
+pub path: String,
+// The file it will write.
+pub output: String,
+}
+@@ CaptionSegment
+// One stretch of speech heard in a clip: seconds into the clip's own
+// sound, and the words.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionSegment {
+// Seconds into the clip's sound where it starts.
+pub start: f64,
+// Seconds into the clip's sound where it ends.
+pub end: f64,
+// What was said.
+pub text: String,
+// Its words, each timed, where they were heard; absent where not.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub words: Option<Vec<CaptionWord>>,
+}
+@@ CaptionWord
+// One word heard: seconds into the clip's own sound, and the word with
+// the punctuation after it.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionWord {
+// Seconds into the clip's sound where it starts.
+pub start: f64,
+// Seconds into the clip's sound where it ends.
+pub end: f64,
+// The word.
+pub text: String,
+// A word that matters more than the rest, drawn in its style's
+// keyword look.
+#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+pub keyword: bool,
+}
+@@ CaptionLayoutChange
+// How captions are laid on screen, over a style's own layout: each field
+// left out is the style's.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLayoutChange {
+// Characters a line holds, about.
+#[serde(default)]
+pub chars_per_line: Option<u32>,
+// Lines a screen holds.
+#[serde(default)]
+pub lines_per_screen: Option<u32>,
+// Words a line holds; zero for as many as fit.
+#[serde(default)]
+pub words_per_line: Option<u32>,
+}
+@@ CaptionLayoutInfo
+// A caption style's layout: how its words are laid on screen.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLayoutInfo {
+// Characters a line holds, about.
+pub chars_per_line: u32,
+// Lines a screen holds.
+pub lines_per_screen: u32,
+// Words a line holds; absent for as many as fit.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub words_per_line: Option<u32>,
+// Seconds a screen stays up at the most.
+pub max_seconds: f64,
+}
+@@ CaptionStyleInfo
+// One caption style: [`Request::CaptionsStyles`]'s reply.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionStyleInfo {
+// What `captions.place` asks for it by, as "concat.classic".
+pub id: String,
+// Its name in the language asked for.
+pub name: String,
+// The key its name is translated under, for a style that ships with
+// the app, as "captionStyle.classic".
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub name_key: Option<String>,
+// How it lays words on screen.
+pub layout: CaptionLayoutInfo,
+// The look at the medium size: font, size, weight, colour, outline,
+// shadow, plate and its words' looks. It has no words.
+pub look: TextStyle,
+// The line its card shows, saying what the style does, in the
+// language asked for.
+pub sample: String,
+// A card picturing it - its line, one word said, on a dark ground -
+// as the path of a PNG; absent where it could not be painted.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub preview: Option<String>,
+// The card playing the line word by word, a frame per word said, for
+// a card that moves while it is pointed at or pressed.
+#[serde(default, skip_serializing_if = "Vec::is_empty")]
+pub frames: Vec<CaptionCardFrame>,
+// How a word comes in as it is said, for a style whose words move:
+// "pop", "bounce", "rise" or "fade".
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub motion: Option<String>,
+// How long that move takes, in seconds.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub motion_seconds: Option<f64>,
+}
+@@ CaptionCardFrame
+// One word said on a caption style's card.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionCardFrame {
+// The caption as the word is said, as the path of a PNG: all of it,
+// or for a style whose words move, all of it but that word.
+pub base: String,
+// For a style whose words move, the word alone on a clear card, as
+// the path of a PNG, to move over `base` as the style's motion does.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub word: Option<String>,
+// The word's box on the card as fractions of it: x, y, width, height.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub focus: Option<[f64; 4]>,
+}
+@@ JobState
+// Where a job is in its life.
+#[serde(rename_all = "camelCase")]
+pub enum JobState {
+// Still working.
+Running,
+// Wrote its file.
+Done,
+// Stopped by [`Request::ExportCancel`].
+Cancelled,
+// Ended without its file; `error` says why.
+Failed,
+}
+@@ JobStatus
+// How one job stands: [`Request::ExportStatus`]'s reply.
+#[serde(rename_all = "camelCase")]
+pub struct JobStatus {
+// The job's name.
+pub job: String,
+// The project it works on.
+pub path: String,
+// The file it writes.
+pub output: String,
+// Running, or how it ended.
+pub state: JobState,
+// What it is doing: "cutout" while masks are found, "stabilize" while
+// shake is measured, then "rendering", "mixing audio" and "muxing";
+// "rendering in software" when the hardware encoder stopped part way
+// and the video is rendered again from its first frame on the CPU.
+// Absent until it has said.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub stage: Option<String>,
+// Frames rendered, in the video stage.
+pub frame: i64,
+// Frames in all, in the video stage; 0 until known.
+pub total: i64,
+// How far along the current stage is, `0..=1`; 1 once done.
+pub fraction: f64,
+// The written file's picture size, once done.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub width: Option<u32>,
+// The written file's picture size, once done.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub height: Option<u32>,
+// Why it failed, or that it was cancelled.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub error: Option<ApiError>,
+}
+@@ Picture
+// A frame handed back without touching the disk.
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+// Its picture size.
+pub width: u32,
+// Its picture size.
+pub height: u32,
+// The PNG, base64 in the standard alphabet with padding.
+pub png: String,
+}
+@@ Done
+// The empty reply, an object so every reply is one.
+pub struct Done {}
+@@ PackageInfo
+// One effect package, as a caller building a chain needs it.
+#[serde(rename_all = "camelCase")]
+pub struct PackageInfo {
+// The id a clip's chain stores, `author.name`.
+pub id: String,
+// What the catalogue card says.
+pub name: String,
+// "effect", "filter", "audio", "transition" or "generator".
+pub kind: String,
+// The shelf the card sits on.
+pub category: String,
+// A sentence about it.
+pub description: String,
+// The parameter the simple view shows as the one slider, if any.
+pub intensity: Option<String>,
+// The knobs, in the order the inspector shows them.
+pub params: Vec<ParamInfo>,
+}
+@@ ParamInfo
+// One parameter of a package.
+#[serde(rename_all = "camelCase")]
+pub struct ParamInfo {
+// The key a chain entry's `params` stores it under.
+pub key: String,
+// What the control is labelled.
+pub label: String,
+// "float", "int", "bool", "enum", "color" or "point".
+#[serde(rename = "type")]
+pub kind: String,
+// Lowest value.
+pub min: f64,
+// Highest value.
+pub max: f64,
+// The value an untouched control means.
+pub default: f64,
+// Slider increment; 0 means continuous.
+pub step: f64,
+// Displayed after the number.
+pub unit: String,
+// Whether the control can carry keyframes.
+pub animate: bool,
+// For "enum": the values the document may hold.
+pub values: Vec<f64>,
+// For "enum": what each value is called, in `values` order.
+pub labels: Vec<String>,
+}
+@@ ErrorCode
+// Why a request has no reply, as a program reads it. The JSON-RPC number
+// each maps to is [`ErrorCode::number`].
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+// The line was not JSON.
+Parse,
+// The JSON was not a request: an unknown method, a missing or
+// ill-typed field, a value out of range.
+Invalid,
+// The project named is not open; open it first.
+NotOpen,
+// A job, template or package named does not exist.
+NotFound,
+// The edit layer said no. The message is the sentence the window
+// would show, and the state is as it was.
+Refused,
+// A one-at-a-time job is already running.
+Busy,
+// The job was stopped by [`Request::ExportCancel`].
+Cancelled,
+// The transport wanted a token and did not get the right one. Never
+// raised by the API itself.
+Unauthorized,
+// Everything else: a file that could not be read or written, a decode
+// that failed, a model that did not download.
+Failed,
+}
+@@ ApiError
+// A refusal: what kind, and the sentence a person would be shown.
+#[serde(rename_all = "camelCase")]
+pub struct ApiError {
+// What kind of refusal.
+pub code: ErrorCode,
+// The sentence.
+pub message: String,
+}
+@@ Response
+// A request's outcome. `{"result": ...}` when it worked, `{"error":
+// {"code": ..., "message": ...}}` when it did not.
+#[serde(rename_all = "camelCase")]
+pub enum Response {
+// The reply.
+Result(Reply),
+// Why there is none.
+Error(ApiError),
+}
+@@ Event
+// Something that happened to a job. A transport forwards these to every
+// caller as they come; each names its job and its project, so a caller
+// keeps the ones it asked for and ignores the rest.
+#[serde(tag = "event", rename_all_fields = "camelCase")]
+pub enum Event {
+// A cutout's masks are being found ahead of an export.
+#[serde(rename = "cutout.progress")]
+CutoutProgress {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The media being analysed.
+media_id: String,
+// True while a model downloads, false while it runs.
+fetching: bool,
+// How far along, `0..=1`.
+fraction: f32,
+},
+// A stabilized clip's media is being measured ahead of an export.
+#[serde(rename = "stabilize.progress")]
+StabilizeProgress {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The media being measured.
+media_id: String,
+// How far along, `0..=1`.
+fraction: f32,
+},
+// The export moved on.
+#[serde(rename = "export.progress")]
+ExportProgress {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// Frames done.
+frame: i64,
+// Frames in total.
+total: i64,
+// "rendering", "mixing audio" or "muxing"; "rendering in software"
+// when the hardware encoder stopped part way and the video is
+// rendered again from its first frame on the CPU.
+stage: String,
+},
+// The export wrote its file. The job is over.
+#[serde(rename = "export.done")]
+ExportDone {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The file written.
+output: String,
+// Its picture size.
+width: u32,
+// Its picture size.
+height: u32,
+},
+// The export did not write its file. The job is over.
+#[serde(rename = "export.failed")]
+ExportFailed {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// Why: [`ErrorCode::Cancelled`] when asked to stop, otherwise what
+// went wrong.
+error: ApiError,
+},
+// A transcription moved on.
+#[serde(rename = "captions.progress")]
+CaptionsProgress {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// "reading" the sound, "loading" the model, or "hearing".
+stage: String,
+// How far the hearing is, `0..=1`; 0 in the stages before it.
+fraction: f32,
+},
+// A transcription finished: what was heard, ready for
+// [`Request::CaptionsPlace`]. The job is over.
+#[serde(rename = "captions.done")]
+CaptionsDone {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The clip that was heard.
+clip_id: String,
+// What was heard, in order; empty when nothing was said.
+segments: Vec<CaptionSegment>,
+},
+// A transcription did not finish. The job is over.
+#[serde(rename = "captions.failed")]
+CaptionsFailed {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// Why: [`ErrorCode::Cancelled`] when asked to stop, otherwise what
+// went wrong.
+error: ApiError,
+},
+// A model's download moved on.
+#[serde(rename = "models.progress")]
+ModelsProgress {
+// The job.
+job: String,
+// The model.
+id: String,
+// Bytes received.
+received: u64,
+// Bytes in all, as the server said or the table estimates.
+total: u64,
+// True while an archive is unpacked after its bytes are in.
+unpacking: bool,
+},
+// A model is downloaded and ready. The job is over.
+#[serde(rename = "models.done")]
+ModelsDone {
+// The job.
+job: String,
+// The model.
+id: String,
+},
+// A model did not download. The job is over.
+#[serde(rename = "models.failed")]
+ModelsFailed {
+// The job.
+job: String,
+// The model.
+id: String,
+// Why.
+error: ApiError,
+},
+// A reading aloud moved on.
+#[serde(rename = "speech.progress")]
+SpeechProgress {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// "loading" the model or "reading".
+stage: String,
+// How far the reading is, `0..=1`.
+fraction: f32,
+},
+// The text was read into a file. The job is over.
+#[serde(rename = "speech.done")]
+SpeechDone {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The sound file written, ready for `media.import`.
+file: String,
+// Its length in seconds.
+duration: f64,
+},
+// The reading did not finish. The job is over.
+#[serde(rename = "speech.failed")]
+SpeechFailed {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// Why.
+error: ApiError,
+},
+// A reverse moved on.
+#[serde(rename = "reverse.progress")]
+ReverseProgress {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The clip being reversed.
+clip_id: String,
+// How far the copy is, `0..=1`.
+fraction: f32,
+},
+// The reversed copy is written. The job is over; pass these fields to
+// `clips.useReversed` to show it.
+#[serde(rename = "reverse.done")]
+ReverseDone {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// The clip it was asked for.
+clip_id: String,
+// The copy.
+file: String,
+// The in-point it was written from.
+source_start: f64,
+// The seconds of file it covers.
+covered: f64,
+},
+// The reverse did not finish. The job is over.
+#[serde(rename = "reverse.failed")]
+ReverseFailed {
+// The job.
+job: String,
+// The project folder.
+path: String,
+// Why.
+error: ApiError,
+},
+}
+@@ MediaKind
+// What a piece of media is.
+#[serde(rename_all = "camelCase")]
+pub enum MediaKind {
+// Moving pictures, with or without sound.
+Video,
+// Sound only.
+Audio,
+// A still.
+Image,
+}
+@@ MediaOrigin
+// What made a file, when it was the editor and not an import.
+#[serde(rename_all = "camelCase")]
+pub enum MediaOrigin {
+// Read aloud by the speech sheet.
+Speech,
+// A clip's sound rendered as it played.
+Processed,
+}
+@@ ColorSpace
+// The colour a picture is in.
+#[serde(rename_all = "camelCase")]
+pub enum ColorSpace {
+// Rec. 709, SDR.
+Sdr,
+// Rec. 2020 with HLG.
+Hlg,
+// Rec. 2020 with PQ.
+Pq,
+}
+@@ AudioTrack
+// One audio stream of a file.
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioTrack {
+// The stream's index in the file.
+pub index: u32,
+// Its codec.
+pub codec: String,
+// Its channels.
+pub channels: u32,
+// Its sample rate.
+pub sample_rate: u32,
+// Its title.
+pub title: String,
+// Its language.
+pub language: String,
+}
+@@ NewMedia
+// A file, as a probe describes it.
+#[serde(rename_all = "camelCase")]
+pub struct NewMedia {
+// The file.
+pub path: String,
+// Its name in the bin.
+pub name: String,
+// Its length in seconds, when it has one.
+#[serde(default)]
+pub duration: Option<f64>,
+// What it is.
+pub kind: MediaKind,
+// Its picture's width.
+#[serde(default)]
+pub width: Option<u32>,
+// Its picture's height.
+#[serde(default)]
+pub height: Option<u32>,
+// Its frame rate, as a decimal.
+#[serde(default)]
+pub frame_rate: Option<f64>,
+// Its frame rate, exactly: "30000/1001".
+#[serde(default)]
+pub frame_rate_fraction: Option<String>,
+// Its video codec.
+#[serde(default)]
+pub video_codec: Option<String>,
+// Its audio codec.
+#[serde(default)]
+pub audio_codec: Option<String>,
+// Whether it has sound.
+pub has_audio: bool,
+// Its audio streams.
+#[serde(default)]
+pub audio_tracks: Vec<AudioTrack>,
+// What made it, when it was the editor.
+#[serde(default)]
+pub origin: Option<MediaOrigin>,
+// What its picture was recorded in.
+#[serde(default)]
+pub color_space: ColorSpace,
+}
+@@ VideoSettings
+// A timeline's frame, rate and colour.
+#[serde(rename_all = "camelCase")]
+pub struct VideoSettings {
+// Output width in pixels.
+pub width: u32,
+// Output height in pixels.
+pub height: u32,
+// Frame rate numerator.
+pub rate_num: i64,
+// Frame rate denominator.
+pub rate_den: i64,
+// What shows where no picture covers the frame, `#rrggbb[aa]`;
+// opaque black when left out.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub canvas: Option<String>,
+// What the timeline is output in.
+#[serde(default)]
+pub color_space: ColorSpace,
+}
+@@ KeyProperty
+// Which of a clip's numbers a key is on.
+#[serde(rename_all = "camelCase")]
+pub enum KeyProperty {
+// Its scale.
+Scale,
+// Across.
+OffsetX,
+// Down.
+OffsetY,
+// Its turn.
+Rotation,
+// Its width beyond its scale.
+StretchX,
+// Its height beyond its scale.
+StretchY,
+// How much of it shows.
+Opacity,
+// Its level.
+Volume,
+}
+@@ TrimEdge
+// Which end of a clip a trim drags.
+#[serde(rename_all = "camelCase")]
+pub enum TrimEdge {
+// The head.
+Start,
+// The tail.
+End,
+}
+@@ TrackFlag
+// A lane's two toggles.
+#[serde(rename_all = "camelCase")]
+pub enum TrackFlag {
+// Its pictures drawn.
+Visible,
+// Its sound silent.
+Muted,
+}
+@@ Framing
+// The two ways a picture is sized to the frame.
+#[serde(rename_all = "camelCase")]
+pub enum Framing {
+// All of it inside the frame.
+Fit,
+// The frame covered.
+Fill,
+}
+@@ ColorRange
+// The levels a file's picture spans.
+#[serde(rename_all = "camelCase")]
+pub enum ColorRange {
+// 16-235.
+Limited,
+// 0-255.
+Full,
+}
+@@ BeatMarks
+// Which of a file's beats are marked.
+#[serde(rename_all = "camelCase")]
+pub enum BeatMarks {
+// As many as the zoom has room for.
+Zoom,
+// Every beat.
+Every,
+// Every second beat.
+Second,
+// The first of each bar.
+Bar,
+}
+@@ SpeedPoint
+// One point of a speed curve.
+#[serde(rename_all = "camelCase")]
+pub struct SpeedPoint {
+// Where in the clip, `0..=1`.
+pub at: f64,
+// The speed there.
+pub speed: f64,
+// How fast it changes there; with one on every point the curve bends.
+#[serde(default)]
+pub slope: Option<f64>,
+}
+@@ ClipMove
+// Where one clip of a drag goes.
+#[serde(rename_all = "camelCase")]
+pub struct ClipMove {
+// The clip.
+pub clip_id: String,
+// Its new start, in seconds.
+pub start: f64,
+// Its new lane; left out keeps its own.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub track_id: Option<String>,
+}
+@@ ParamKey
+// One key on one knob of an effect, or one number of a mask.
+#[serde(rename_all = "camelCase")]
+pub struct ParamKey {
+// Where in the clip, `0..=1`.
+pub at: f64,
+// The value there.
+pub value: f64,
+// How it is approached.
+#[serde(default = "linear")]
+pub ease: KeyEase,
+}
+@@ AppliedFilter
+// A package applied to a clip: an effect or a filter.
+#[serde(rename_all = "camelCase")]
+pub struct AppliedFilter {
+// The package's id.
+pub id: String,
+// The knobs set, by key.
+#[serde(default)]
+pub params: BTreeMap<String, f64>,
+// Whether it runs.
+#[serde(default = "yes")]
+pub enabled: bool,
+// The knobs that ride, by key.
+#[serde(default)]
+pub keys: BTreeMap<String, Vec<ParamKey>>,
+}
+@@ Transition
+// A transition on the cut into a clip.
+#[serde(rename_all = "camelCase")]
+pub struct Transition {
+// The package.
+pub id: String,
+// Seconds it covers.
+#[serde(default = "one")]
+pub duration: f64,
+// Its knobs.
+#[serde(default)]
+pub params: BTreeMap<String, f64>,
+}
+@@ Crop
+// What a crop cuts off each edge, as shares of the picture.
+#[serde(rename_all = "camelCase")]
+pub struct Crop {
+// Off the left.
+pub left: f64,
+// Off the top.
+pub top: f64,
+// Off the right.
+pub right: f64,
+// Off the bottom.
+pub bottom: f64,
+}
+@@ Background
+pub enum Background {
+// Black.
+None,
+// The clip's own frame, enlarged and blurred.
+Blur {
+// How soft, `0..=1`.
+amount: f64,
+},
+// One colour.
+Color {
+// `#rrggbb`.
+color: String,
+},
+// A still from the bin.
+Image {
+// The bin item.
+media_id: String,
+},
+}
+@@ Cover
+// What a project's cover is.
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Cover {
+// A frame of the edit, `time` seconds in.
+Frame {
+// Seconds in.
+time: f64,
+},
+// A picture from disk.
+Picture {
+// The file.
+path: String,
+},
+}
+@@ MotionMove
+// An entrance or an exit.
+#[serde(rename_all = "camelCase")]
+pub struct MotionMove {
+// The move's name.
+pub kind: String,
+// Seconds it takes.
+#[serde(default = "half")]
+pub seconds: f64,
+}
+@@ ClipLoop
+// A loop.
+#[serde(rename_all = "camelCase")]
+pub struct ClipLoop {
+// The loop's name.
+pub kind: String,
+// Seconds a lap takes.
+#[serde(default = "one")]
+pub seconds: f64,
+// How much of it.
+#[serde(default = "one")]
+pub amount: f64,
+}
+@@ ClipMotion
+// A clip's entrance, exit and loop.
+#[serde(rename_all = "camelCase")]
+pub struct ClipMotion {
+// How it comes on.
+#[serde(default, rename = "in")]
+pub enter: Option<MotionMove>,
+// How it goes off.
+#[serde(default, rename = "out")]
+pub exit: Option<MotionMove>,
+// What it does all along.
+#[serde(default, rename = "loop")]
+pub repeat: Option<ClipLoop>,
+}
+@@ MaskShape
+// Which shape a mask keeps.
+#[serde(rename_all = "camelCase")]
+pub enum MaskShape {
+// One side of a line.
+Linear,
+// A band along a line.
+Mirror,
+// An ellipse.
+Circle,
+// A box.
+Rectangle,
+// A heart.
+Heart,
+// A star.
+Star,
+}
+@@ MaskMode
+// How a mask joins the masks above it.
+#[serde(rename_all = "camelCase")]
+pub enum MaskMode {
+// A union.
+Add,
+// Takes away.
+Subtract,
+// Keeps only what both have.
+Intersect,
+// Cuts nothing.
+None,
+}
+@@ MaskSource
+// What a mask is drawn from.
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MaskSource {
+// A shape in a box.
+Shape {
+// Which shape.
+#[serde(default)]
+shape: MaskShape,
+// The box's width, in the picture's shorter side.
+#[serde(default)]
+width: Option<f64>,
+// The box's height.
+#[serde(default)]
+height: Option<f64>,
+// How round a box's corners are.
+#[serde(default)]
+roundness: f64,
+},
+}
+@@ Mask
+// One of a clip's masks.
+#[serde(rename_all = "camelCase", default)]
+pub struct Mask {
+// Its id; left out, one is minted.
+pub id: String,
+// Its name.
+pub name: String,
+// How it joins the masks above.
+pub mode: MaskMode,
+// Keeps the outside.
+pub invert: bool,
+// What it is drawn from.
+pub source: MaskSource,
+// Across from centred.
+pub x: f64,
+// Down from centred.
+pub y: f64,
+// A factor on its size.
+pub scale: f64,
+// Its turn.
+pub rotation: f64,
+// Its edge's softness.
+pub feather: f64,
+// How far its edge moves out.
+pub expand: f64,
+// How much it counts.
+pub opacity: f64,
+// The numbers that ride, by name.
+pub keys: BTreeMap<String, Vec<ParamKey>>,
+}
+@@ TextAlign
+// How a title's lines sit.
+#[serde(rename_all = "camelCase")]
+pub enum TextAlign {
+// A left edge.
+Left,
+// Centred.
+Center,
+// A right edge.
+Right,
+}
+@@ TextCase
+// A title's display casing.
+#[serde(rename_all = "camelCase")]
+pub enum TextCase {
+// All upper.
+Upper,
+// All lower.
+Lower,
+// Sentence case.
+Sentence,
+// As typed.
+Original,
+}
+@@ TextRun
+// A stretch of a title's words with a look of its own.
+#[serde(rename_all = "camelCase")]
+pub struct TextRun {
+// The first character.
+pub start: u32,
+// One past the last.
+pub end: u32,
+// Fill colour.
+#[serde(default)]
+pub color: Option<String>,
+// Size as a multiple of the title's.
+#[serde(default)]
+pub font_scale: Option<f64>,
+// Weight.
+#[serde(default)]
+pub font_weight: Option<f64>,
+// Italic.
+#[serde(default)]
+pub italic: Option<bool>,
+// Underlined.
+#[serde(default)]
+pub underline: Option<bool>,
+// Struck through.
+#[serde(default)]
+pub strikethrough: Option<bool>,
+// Outline colour.
+#[serde(default)]
+pub stroke_color: Option<String>,
+}
+@@ TextStyle
+// A title's words and look. A field left out is the default's.
+#[serde(rename_all = "camelCase", default)]
+pub struct TextStyle {
+// The words.
+pub content: String,
+// The family.
+pub font_family: String,
+// Cap height as a share of the frame's height.
+pub font_size: f64,
+// Weight, 100 to 900.
+pub font_weight: f64,
+// Italic.
+pub italic: bool,
+// Underlined.
+pub underline: bool,
+// Struck through.
+pub strikethrough: bool,
+// Fill colour.
+pub color: String,
+// The whole title's opacity.
+pub opacity: f64,
+// How the lines sit.
+pub align: TextAlign,
+// Display casing.
+pub text_case: TextCase,
+// Line height.
+pub line_height: f64,
+// Letter spacing.
+pub tracking: f64,
+// Widest the block runs; zero for no limit.
+pub max_width: f64,
+// Tallest; zero for no limit.
+pub max_height: f64,
+// Outline colour.
+pub stroke_color: String,
+// Outline thickness.
+pub stroke_width: f64,
+// A drop shadow.
+pub shadow: bool,
+// A plate behind the words, `#rrggbb[aa]`; empty for none.
+pub background: String,
+// The plate's air either side.
+pub background_padding_x: f64,
+// The plate's air above and below.
+pub background_padding_y: f64,
+// The plate's corners.
+pub background_radius: f64,
+// What the letters wear beyond the fields above: blends, colours in
+// turn, more outlines, shadows and glows, depth, how the plate is cut.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub finish: Option<concat_host::finish::FinishForm>,
+// Words with a look of their own.
+pub runs: Vec<TextRun>,
+// When each word is said, for a caption heard from speech. Left out
+// of a change, a title keeps the times of the words it still has.
+#[serde(skip_serializing_if = "Vec::is_empty")]
+pub words: Vec<TimedWord>,
+// How each word looks by where it stands against the word being
+// said; none for a title drawn whole.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub word_looks: Option<WordLooks>,
+}
+@@ TimedWord
+// When one word of a title is said: seconds into the title's own time,
+// and the characters it is, counted as a run's are.
+#[serde(rename_all = "camelCase")]
+pub struct TimedWord {
+// Seconds from the title's start where it is said.
+pub start: f64,
+// Seconds from the title's start where it has been said.
+pub end: f64,
+// Its first character.
+pub from: u32,
+// One past its last.
+pub to: u32,
+// A word that matters more than the rest, in the keyword look.
+#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+pub keyword: bool,
+}
+@@ WordLook
+// Some of a word's look over its title's. A field left out keeps what
+// the word had.
+#[serde(rename_all = "camelCase", default)]
+pub struct WordLook {
+// The fill, `#rrggbb[aa]`.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub color: Option<String>,
+// A rounded box behind the word alone.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub plate: Option<String>,
+// The size as a multiple of the title's.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub scale: Option<f64>,
+// How much of the word shows, 0 to 1.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub opacity: Option<f64>,
+// The outline's colour.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub stroke_color: Option<String>,
+// The weight, 100 to 900.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub font_weight: Option<f64>,
+}
+@@ WordLooks
+// How a caption's words look by where each stands against the word
+// being said, laid over the title's in this order: `otherLine` for a word
+// on another line of the screen, `keyword` for a keyword, then
+// `upcoming`, `spoken` or `said` by its time.
+#[serde(rename_all = "camelCase", default)]
+pub struct WordLooks {
+// A word not said yet.
+pub upcoming: WordLook,
+// The word being said.
+pub spoken: WordLook,
+// A word said already.
+pub said: WordLook,
+// A keyword.
+pub keyword: WordLook,
+// A word on another line of the screen than the word being said.
+pub other_line: WordLook,
+// How the spoken word comes in; at once when absent.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub motion: Option<WordMotion>,
+// Spoken colours a lane's captions take in turn.
+#[serde(skip_serializing_if = "Option::is_none")]
+pub variety: Option<WordVariety>,
+}
+@@ WordMotion
+// How the spoken word comes in.
+#[serde(rename_all = "camelCase")]
+pub struct WordMotion {
+// "pop", "bounce", "rise" or "fade".
+pub kind: String,
+// How long it takes, from the word's start.
+pub seconds: f64,
+}
+@@ WordVariety
+// Spoken colours the captions of a lane take one after another.
+#[serde(rename_all = "camelCase")]
+pub struct WordVariety {
+// The colours, `#rrggbb[aa]`.
+pub colors: Vec<String>,
+// "sequence" or "shuffle" (the same mix every time, never one colour
+// twice in a row).
+pub order: String,
+}
+@@ ShapeKind
+// Which figure a shape draws.
+#[serde(rename_all = "camelCase")]
+pub enum ShapeKind {
+// A rectangle.
+Square,
+// An ellipse.
+Circle,
+// Point up.
+Triangle,
+// Leaning right.
+Parallelogram,
+// Narrower at the top.
+Trapezoid,
+// A stroke.
+Line,
+// A line with a head.
+Arrow,
+// A regular polygon.
+Polygon,
+// A star.
+Star,
+// A heart.
+Heart,
+}
+@@ LineHead
+// What a line wears on an end.
+#[serde(rename_all = "camelCase")]
+pub enum LineHead {
+// Its own round end.
+None,
+// Two strokes, open.
+Arrow,
+// A filled point.
+Triangle,
+// A dot.
+Circle,
+// A bar across.
+Bar,
+}
+@@ StrokeAlign
+// Where an outline sits.
+#[serde(rename_all = "camelCase")]
+pub enum StrokeAlign {
+// Straddling the edge.
+Center,
+// Inside it.
+Inside,
+// Outside it.
+Outside,
+}
+@@ StrokeDash
+// The outline's pattern.
+#[serde(rename_all = "camelCase")]
+pub enum StrokeDash {
+// Unbroken.
+Solid,
+// Dashes.
+Dashed,
+// Dots.
+Dotted,
+}
+@@ ShapeGradient
+// A blend from the fill into a second colour.
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeGradient {
+// The colour it ends in.
+pub color: String,
+// Which way a straight blend runs.
+pub angle: f64,
+// Out from the middle.
+pub radial: bool,
+}
+@@ ShapeShadow
+// A shadow or a glow.
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeShadow {
+// Its colour.
+pub color: String,
+// Which way it falls.
+pub angle: f64,
+// How far.
+pub distance: f64,
+// How soft.
+pub blur: f64,
+}
+@@ ShapeStyle
+// How a shape is painted. A field left out is the default's.
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeStyle {
+// The figure.
+pub kind: ShapeKind,
+// Its width, as a share of the frame's height.
+pub width: f64,
+// Its height; zero for its own proportion.
+pub height: f64,
+// How round its corners are.
+pub corner_radius: f64,
+// A polygon's sides.
+pub sides: u32,
+// A star's points.
+pub points: u32,
+// How far out a star's inner corners sit.
+pub inner_radius: f64,
+// The inside's colour; empty for an outline alone.
+pub fill: String,
+// A blend into a second colour.
+pub gradient: Option<ShapeGradient>,
+// The outline's colour; empty for none.
+pub stroke: String,
+// The outline's thickness.
+pub stroke_width: f64,
+// Where the outline sits.
+pub stroke_align: StrokeAlign,
+// The outline's pattern.
+pub dash: StrokeDash,
+// Where the outline starts, 0 to 1.
+pub trim_start: f64,
+// Where it ends.
+pub trim_end: f64,
+// What a line's start wears.
+pub start_head: Option<LineHead>,
+// What a line's end wears.
+pub end_head: Option<LineHead>,
+// A shadow or a glow.
+pub shadow: Option<ShapeShadow>,
+}
+@@ RunStyle
+// A run style's fields, for `styleTextRange`.
+#[serde(rename_all = "camelCase", default)]
+pub struct RunStyle {
+// Fill colour.
+pub color: Option<String>,
+// Size as a multiple.
+pub font_scale: Option<f64>,
+// Weight.
+pub font_weight: Option<f64>,
+// Italic.
+pub italic: Option<bool>,
+// Underlined.
+pub underline: Option<bool>,
+// Struck through.
+pub strikethrough: Option<bool>,
+// Outline colour.
+pub stroke_color: Option<String>,
+}
+@@ CaptionLook
+// How the captions on a caption lane look and sit.
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptionLook {
+// The style every caption is drawn in; its words and runs are not
+// used.
+pub style: TextStyle,
+// How far from the centre, a share of the height, down positive.
+pub offset_y: f64,
+}
+@@ CaptionCue
+// One caption to place.
+#[serde(rename_all = "camelCase")]
+pub struct CaptionCue {
+// Seconds on the timeline.
+pub start: f64,
+// Seconds it stays up.
+pub duration: f64,
+// What it says.
+pub text: String,
+}
+@@ CutoutMode
+// The two ways a cutout decides what stays.
+#[serde(rename_all = "camelCase")]
+pub enum CutoutMode {
+// The model's mask.
+Auto,
+// Then the strokes.
+Custom,
+}
+@@ Subject
+// What a cutout keeps.
+#[serde(rename_all = "camelCase")]
+pub enum Subject {
+// Whichever fits.
+Auto,
+// A person.
+Person,
+// The object.
+Object,
+}
+@@ BrushTool
+// The four brushes.
+#[serde(rename_all = "camelCase")]
+pub enum BrushTool {
+// Keeps what might be the subject.
+SmartBrush,
+// Keeps everything under it.
+Brush,
+// Removes what the model was unsure of.
+SmartEraser,
+// Removes everything under it.
+Eraser,
+}
+@@ Stroke
+// One brush stroke.
+#[serde(rename_all = "camelCase")]
+pub struct Stroke {
+// What it does.
+pub tool: BrushTool,
+// The brush's diameter.
+pub size: f64,
+// The path, as shares of the source picture.
+pub points: Vec<[f64; 2]>,
+// The source second it was painted at.
+#[serde(default)]
+pub at: Option<f64>,
+}
+@@ Cutout
+// A picture's background taken away by a model.
+#[serde(rename_all = "camelCase")]
+pub struct Cutout {
+// Automatic or custom.
+pub mode: CutoutMode,
+// What the model looks for.
+#[serde(default)]
+pub subject: Subject,
+// How far the edge is softened.
+#[serde(default = "feather")]
+pub feather: f64,
+// The corrections painted.
+#[serde(default)]
+pub strokes: Vec<Stroke>,
+}
+@@ Stabilize
+// A clip's stabilization.
+#[serde(rename_all = "camelCase", default)]
+pub struct Stabilize {
+// How much of the movement is smoothed away.
+pub smoothness: f64,
+// The most the picture may be zoomed.
+pub max_zoom: f64,
+// Leave the roll as shot.
+pub keep_rotation: bool,
+// Lock the frame.
+pub tripod: bool,
+}
+@@ VoiceKind
+// The two kinds of voice isolation.
+#[serde(rename_all = "camelCase")]
+pub enum VoiceKind {
+// Singing apart from music.
+Vocals,
+// Speech apart from noise.
+Speech,
+}
+@@ VoiceMix
+// Voice isolation on a clip's sound.
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceMix {
+// What the voice is set apart from.
+pub kind: VoiceKind,
+// The voice's gain.
+pub voice: f64,
+// Everything else's gain.
+pub background: f64,
+}
+@@ ClipPatch
+// A change to some of a clip's settings. A field left out is left alone;
+// for the double-optional ones, `null` takes the setting off.
+#[serde(rename_all = "camelCase")]
+pub struct ClipPatch {
+// Which audio stream it plays; `null` is the file's first.
+#[serde(
+default,
+deserialize_with = "double",
+skip_serializing_if = "Option::is_none"
+)]
+pub audio_stream: Option<Option<u32>>,
+// Its own background; `null` follows the timeline's.
+#[serde(
+default,
+deserialize_with = "double",
+skip_serializing_if = "Option::is_none"
+)]
+pub background: Option<Option<Background>>,
+// The blend mode's name.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub blend: Option<String>,
+// The crop; `null` takes it off.
+#[serde(
+default,
+deserialize_with = "double",
+skip_serializing_if = "Option::is_none"
+)]
+pub crop: Option<Option<Crop>>,
+// Fade in, seconds.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub fade_in: Option<f64>,
+// Fade out, seconds.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub fade_out: Option<f64>,
+// The sound filters, whole.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub filters: Option<Vec<AppliedFilter>>,
+// Mirrored left to right.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub flip_h: Option<bool>,
+// Mirrored top to bottom.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub flip_v: Option<bool>,
+// The masks, whole.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub masks: Option<Vec<Mask>>,
+// The entrance, exit and loop; `null` takes them off.
+#[serde(
+default,
+deserialize_with = "double",
+skip_serializing_if = "Option::is_none"
+)]
+pub motion: Option<Option<ClipMotion>>,
+// Its own sound silenced.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub muted: Option<bool>,
+// Its name.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub name: Option<String>,
+// Its opacity.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub opacity: Option<f64>,
+// Voices kept at their pitch.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub preserve_pitch: Option<bool>,
+// A shape's figure and paint.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub shape: Option<ShapeStyle>,
+// A title's words and look.
+#[serde(
+default,
+deserialize_with = "double",
+skip_serializing_if = "Option::is_none"
+)]
+pub text: Option<Option<TextStyle>>,
+// The transition on the cut into it; `null` takes it off.
+#[serde(
+default,
+deserialize_with = "double",
+skip_serializing_if = "Option::is_none"
+)]
+pub transition_in: Option<Option<Transition>>,
+// The picture effects, whole.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub video_effects: Option<Vec<AppliedFilter>>,
+// Its gain.
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub volume: Option<f64>,
+}
+@@ Command
+// One edit, as the API's JSON says it.
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Command {
+AddMedia {
+item: NewMedia,
+},
+RemoveMedia {
+media_id: String,
+},
+SetMediaPlaceholder {
+media_id: String,
+placeholder: bool,
+},
+FillSlot {
+media_id: String,
+item: NewMedia,
+},
+Batch {
+commands: Vec<Command>,
+},
+AddClip {
+media_id: String,
+track_id: String,
+start: f64,
+#[serde(default)]
+ripple: bool,
+},
+AddClipAtFirstFree {
+media_id: String,
+start: f64,
+},
+AddClipsInSequence {
+media_ids: Vec<String>,
+start: f64,
+#[serde(default)]
+track_id: Option<String>,
+#[serde(default)]
+ripple: bool,
+},
+AddTextClip {
+start: f64,
+#[serde(default)]
+duration: Option<f64>,
+#[serde(default)]
+track_id: Option<String>,
+#[serde(default)]
+above: bool,
+#[serde(default)]
+offset_y: Option<f64>,
+#[serde(default)]
+style: Option<TextStyle>,
+},
+AddShapeClip {
+start: f64,
+name: String,
+#[serde(default)]
+duration: Option<f64>,
+#[serde(default)]
+track_id: Option<String>,
+#[serde(default)]
+above: bool,
+#[serde(default)]
+style: Option<ShapeStyle>,
+},
+PlaceCaptions {
+look: CaptionLook,
+cues: Vec<CaptionCue>,
+#[serde(default)]
+track_id: Option<String>,
+},
+SetCaptionLook {
+track_id: String,
+#[serde(default)]
+look: Option<CaptionLook>,
+},
+AddLayerClip {
+start: f64,
+effect_id: String,
+name: String,
+#[serde(default)]
+duration: Option<f64>,
+#[serde(default)]
+sound: bool,
+#[serde(default)]
+track_id: Option<String>,
+},
+AddTransitionClip {
+start: f64,
+transition_id: String,
+name: String,
+#[serde(default)]
+duration: Option<f64>,
+#[serde(default)]
+track_id: Option<String>,
+},
+SetClipSpeedCurve {
+clip_id: String,
+#[serde(default)]
+curve: Option<Vec<SpeedPoint>>,
+#[serde(default)]
+ripple: bool,
+},
+SetClipKey {
+clip_id: String,
+property: KeyProperty,
+at: f64,
+value: f64,
+#[serde(default = "linear")]
+ease: KeyEase,
+},
+ClearClipKey {
+clip_id: String,
+property: KeyProperty,
+at: f64,
+},
+ClearClipKeys {
+clip_id: String,
+property: KeyProperty,
+},
+SetEffectKey {
+clip_id: String,
+entry: usize,
+key: String,
+at: f64,
+value: f64,
+#[serde(default = "linear")]
+ease: KeyEase,
+},
+ClearEffectKey {
+clip_id: String,
+entry: usize,
+key: String,
+at: f64,
+},
+ClearEffectKeys {
+clip_id: String,
+entry: usize,
+key: String,
+},
+SetMaskKey {
+clip_id: String,
+mask_id: String,
+number: String,
+at: f64,
+value: f64,
+#[serde(default = "linear")]
+ease: KeyEase,
+},
+ClearMaskKey {
+clip_id: String,
+mask_id: String,
+number: String,
+at: f64,
+},
+ClearMaskKeys {
+clip_id: String,
+mask_id: String,
+number: String,
+},
+SetClipCutout {
+clip_id: String,
+#[serde(default)]
+cutout: Option<Cutout>,
+},
+SetClipStabilize {
+clip_id: String,
+#[serde(default)]
+stabilize: Option<Stabilize>,
+},
+SetClipVoice {
+clip_id: String,
+#[serde(default)]
+voice: Option<VoiceMix>,
+},
+AddCutoutStroke {
+clip_id: String,
+stroke: Stroke,
+},
+MoveClips {
+moves: Vec<ClipMove>,
+},
+MoveClipsToNewTrack {
+moves: Vec<ClipMove>,
+#[serde(default)]
+bottom: bool,
+},
+TrimClip {
+clip_id: String,
+edge: TrimEdge,
+delta: f64,
+#[serde(default)]
+ripple: bool,
+},
+SplitClips {
+clip_ids: Vec<String>,
+time: f64,
+},
+DuplicateClips {
+clip_ids: Vec<String>,
+},
+ReplaceClipMedia {
+clip_id: String,
+item: NewMedia,
+#[serde(default)]
+enhanced: bool,
+#[serde(default)]
+offset: f64,
+#[serde(default)]
+source_start: Option<f64>,
+},
+SetClipEnhanced {
+clip_id: String,
+on: bool,
+},
+FreezeFrame {
+clip_id: String,
+time: f64,
+#[serde(default)]
+duration: Option<f64>,
+#[serde(default)]
+still: Option<NewMedia>,
+},
+MergeClips {
+clip_ids: Vec<String>,
+},
+ConsolidateClips {
+clip_ids: Vec<String>,
+item: NewMedia,
+},
+RemoveClips {
+clip_ids: Vec<String>,
+#[serde(default)]
+ripple: bool,
+},
+CutOut {
+clip_ids: Vec<String>,
+// What goes, as `[from, to]` in seconds on the timeline.
+spans: Vec<(f64, f64)>,
+},
+UpdateClip {
+clip_id: String,
+patch: ClipPatch,
+},
+StyleTextRange {
+clip_id: String,
+start: u32,
+end: u32,
+patch: RunStyle,
+},
+ClearTextStyles {
+clip_id: String,
+#[serde(default)]
+start: Option<u32>,
+#[serde(default)]
+end: Option<u32>,
+},
+SetClipSpeed {
+clip_id: String,
+speed: f64,
+#[serde(default)]
+ripple: bool,
+},
+SetClipTransform {
+clip_id: String,
+#[serde(default)]
+offset_x: Option<f64>,
+#[serde(default)]
+offset_y: Option<f64>,
+#[serde(default)]
+rotation: Option<f64>,
+#[serde(default)]
+scale: Option<f64>,
+#[serde(default)]
+stretch_x: Option<f64>,
+#[serde(default)]
+stretch_y: Option<f64>,
+},
+FrameClip {
+clip_id: String,
+framing: Framing,
+#[serde(default)]
+at: f64,
+},
+DetachAudio {
+clip_id: String,
+},
+ReattachAudio {
+clip_id: String,
+},
+AddTrack {
+#[serde(default)]
+bottom: bool,
+},
+RemoveTrack {
+track_id: String,
+},
+SetTrackFlag {
+track_id: String,
+flag: TrackFlag,
+value: bool,
+},
+AddTimeline,
+ExcerptTimeline {
+timeline_id: String,
+// The stretch copied, as `[from, to]` in seconds; none for all.
+#[serde(default)]
+span: Option<(f64, f64)>,
+#[serde(default)]
+name: String,
+// The new frame, as `[width, height]`; none for the same.
+#[serde(default)]
+size: Option<(u32, u32)>,
+},
+RemoveTimeline {
+timeline_id: String,
+},
+SetTimelineVideo {
+timeline_id: String,
+video: VideoSettings,
+},
+SetTimelineBackground {
+timeline_id: String,
+background: Background,
+},
+SetTimelineLinkage {
+timeline_id: String,
+on: bool,
+},
+RenameTimeline {
+timeline_id: String,
+name: String,
+},
+SelectTimeline {
+timeline_id: String,
+},
+MoveTimeline {
+timeline_id: String,
+index: usize,
+},
+SetCover {
+#[serde(default)]
+cover: Option<Cover>,
+},
+AddFont {
+family: String,
+path: String,
+},
+RemoveFont {
+family: String,
+},
+UpdateMediaPath {
+media_id: String,
+new_path: String,
+},
+SetMediaColorRange {
+media_id: String,
+#[serde(default)]
+range: Option<ColorRange>,
+},
+SetMediaBeats {
+media_id: String,
+#[serde(default)]
+marks: Option<BeatMarks>,
+},
+}
