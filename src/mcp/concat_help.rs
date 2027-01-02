@@ -10,7 +10,7 @@ fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 const JJ: &str = r#"Making a JJ (jedag jedug), a beat-synced edit:
-1. rustudio.files: find the song and the photos/videos the person imported. Ask if either is missing.
+1. rustudio.files: find the song and the photos/videos the person imported. No song: {method: rustudio.songs, q: "phonk"} lists openly licensed ones, {method: rustudio.song_get, id} downloads one and gives its path and credit line; tell the person the credit. Commercial songs must come from the person. Ask if photos are missing.
 2. rustudio.beats {file: song}: beat times with strength 0..1.
 3. project.create {name, video: 1080x1920 at 30}, then media.import and edit.apply addMedia/addClip. Read Command and catalogue.list first; never guess ids or field names.
 4. Cut on beats: one clip per beat or per two beats, each ending exactly where the next starts. Put the song on its own audio track from 0.

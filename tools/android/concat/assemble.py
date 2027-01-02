@@ -58,6 +58,33 @@ sub(model, anchor, """        viewModelScope.launch {
         }
 """ + anchor)
 
+# The song menu, under Audio.
+for kt in ["RustudioSongs.kt", "RustudioMusic.kt"]:
+    shutil.copy(here / kt, main / "java/app/concat/editor" / kt)
+anchor = "    /** A picked SubRip file's subtitles as captions where it times them, one undo step (#918). */\n"
+sub(model, anchor, """    /** A song already in the app's storage, laid down at the playhead. */
+    fun addSong(file: File) {
+        change(t(R.string.mediaPane_import)) {
+            val after = api.import(path, file.absolutePath)
+            val id = after.createdId ?: after.media.firstOrNull { it.path == file.absolutePath || File(it.path).name == file.name }?.id
+            if (id == null) after else apply(Commands.addClipsInSequence(listOf(id), _ui.value.position))
+        }
+    }
+
+""" + anchor)
+screen = main / "java/app/concat/editor/ui/editor/EditorScreen.kt"
+sub(screen, "import app.concat.editor.ui.components.ToolButton\n",
+    "import app.concat.editor.ui.components.ToolButton\nimport app.concat.editor.RustudioMusicDialog\n")
+anchor = "    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->\n"
+sub(screen, anchor, """    var songMenu by remember { mutableStateOf(false) }
+    if (songMenu) RustudioMusicDialog(onDismiss = { songMenu = false }, onPick = { model.addSong(it) })
+""" + anchor)
+anchor = """addAudio = { pickAudio.launch(arrayOf("audio/*")) },\n"""
+sub(screen, anchor, anchor + "                            addSong = { songMenu = true },\n")
+sub(screen, "    val addAudio: () -> Unit,\n", "    val addAudio: () -> Unit,\n    val addSong: () -> Unit,\n")
+anchor = "                Tool(ConcatIcons.Import, stringResource(R.string.sounds_sounds), onClick = a.addAudio),\n"
+sub(screen, anchor, """                Tool(ConcatIcons.Music, "Lagu", onClick = a.addSong),\n""" + anchor)
+
 # RuStudio's native libraries and bundled resources.
 for abi in (stage / "lib").iterdir():
     out = main / "jniLibs" / abi.name
@@ -87,6 +114,14 @@ for child in list(c):
         m.insert(0, child)
     elif child.tag == "queries":
         m.insert(0, child)
+
+# The song menu lists the phone's songs.
+for perm, top in [("android.permission.READ_MEDIA_AUDIO", None), ("android.permission.READ_EXTERNAL_STORAGE", "32")]:
+    if not any(p.get(f"{{{A}}}name") == perm for p in m.findall("uses-permission")):
+        node = ET.Element("uses-permission", {f"{{{A}}}name": perm})
+        if top:
+            node.set(f"{{{A}}}maxSdkVersion", top)
+        m.insert(0, node)
 
 our_app, their_app = m.find("application"), c.find("application")
 our_app.attrib.pop(f"{{{A}}}extractNativeLibs", None)

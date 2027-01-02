@@ -96,6 +96,16 @@ object RustudioBridge {
             val to = from.copyTo(File(folder, named(from.name)), overwrite = true)
             JSONObject().put("path", to.absolutePath)
         }
+        "rustudio.songs" -> {
+            val found = JSONArray()
+            RustudioSongs.search(request.getString("q"), request.optInt("page", 1)).forEach { found.put(it.json()) }
+            JSONObject().put("songs", found)
+        }
+        "rustudio.song_get" -> {
+            val song = RustudioSongs.one(request.getString("id"))
+            val file = RustudioSongs.download(song, app.mediaDir)
+            song.json().put("path", file.absolutePath)
+        }
         else -> throw IllegalArgumentException("unknown method $method")
     }
 }

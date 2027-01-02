@@ -26,6 +26,22 @@ jobs:
       - run: |
           cargo test --locked -p rustudio --lib -- drawing mcp:: workspace autosave:: native_loop::
 
+      - name: Check the song catalogue answers (does not block the build)
+        continue-on-error: true
+        run: |
+          ua="RuStudio (https://github.com/kenza11-star/Rustudio-SI)"
+          curl -fsS -A "$ua" "https://api.openverse.org/v1/audio/?q=phonk&page=1&page_size=20&category=music&license_type=modification" -o songs.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("songs.json"))["results"]
+          print("songs:", len(r))
+          for x in r[:3]:
+              print({k: x.get(k) for k in ("id", "title", "license", "duration", "filetype", "source", "url")})
+          open("first.txt", "w").write(r[0]["url"])
+          PY
+          curl -fsSL -A "$ua" "$(cat first.txt)" -o song.bin
+          file song.bin
+
   rustudio:
     runs-on: ubuntu-latest
     timeout-minutes: 90
