@@ -63,10 +63,35 @@ pub enum Ease {
     InOut,
     /// No tween: the key's pose stays until the next key (blinks, swaps).
     Hold,
+    /// Flows through the keys without stopping at each one.
+    Smooth,
+    StrongIn,
+    StrongOut,
+    StrongInOut,
+    /// Winds up backwards, then goes.
+    Anticipate,
+    /// Passes the target and settles back.
+    Overshoot,
+    Elastic,
+    Bounce,
 }
 
 impl Ease {
-    pub const ALL: [Ease; 5] = [Ease::Linear, Ease::In, Ease::Out, Ease::InOut, Ease::Hold];
+    pub const ALL: [Ease; 13] = [
+        Ease::Linear,
+        Ease::In,
+        Ease::Out,
+        Ease::InOut,
+        Ease::Hold,
+        Ease::Smooth,
+        Ease::StrongIn,
+        Ease::StrongOut,
+        Ease::StrongInOut,
+        Ease::Anticipate,
+        Ease::Overshoot,
+        Ease::Elastic,
+        Ease::Bounce,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -75,6 +100,14 @@ impl Ease {
             Ease::Out => "ease_out",
             Ease::InOut => "ease_in_out",
             Ease::Hold => "hold",
+            Ease::Smooth => "smooth",
+            Ease::StrongIn => "strong_in",
+            Ease::StrongOut => "strong_out",
+            Ease::StrongInOut => "strong_in_out",
+            Ease::Anticipate => "anticipate",
+            Ease::Overshoot => "overshoot",
+            Ease::Elastic => "elastic",
+            Ease::Bounce => "bounce",
         }
     }
 
@@ -89,6 +122,38 @@ impl Ease {
             Ease::Out => t * (2.0 - t),
             Ease::InOut => t * t * (3.0 - 2.0 * t),
             Ease::Hold => 0.0,
+            // Needs the neighbouring keys (see `spline`); alone it is linear.
+            Ease::Smooth => t,
+            Ease::StrongIn => t.powi(4),
+            Ease::StrongOut => 1.0 - (1.0 - t).powi(4),
+            Ease::StrongInOut => {
+                if t < 0.5 {
+                    8.0 * t.powi(4)
+                } else {
+                    1.0 - 8.0 * (1.0 - t).powi(4)
+                }
+            }
+            Ease::Anticipate => 2.70158 * t.powi(3) - 1.70158 * t * t,
+            Ease::Overshoot => 1.0 + 2.70158 * (t - 1.0).powi(3) + 1.70158 * (t - 1.0).powi(2),
+            Ease::Elastic => {
+                if t <= 0.0 || t >= 1.0 {
+                    t.clamp(0.0, 1.0)
+                } else {
+                    (2.0f32).powf(-10.0 * t) * ((t * 10.0 - 0.75) * std::f32::consts::TAU / 3.0).sin() + 1.0
+                }
+            }
+            Ease::Bounce => {
+                let (n, d) = (7.5625, 2.75);
+                if t < 1.0 / d {
+                    n * t * t
+                } else if t < 2.0 / d {
+                    n * (t - 1.5 / d).powi(2) + 0.75
+                } else if t < 2.5 / d {
+                    n * (t - 2.25 / d).powi(2) + 0.9375
+                } else {
+                    n * (t - 2.625 / d).powi(2) + 0.984375
+                }
+            }
         }
     }
 }
@@ -165,18 +230,30 @@ impl Anim {
             (Some((_, p)), None) => *p,
             (None, Some((_, p))) => *p,
             (Some((&a, p)), Some((&b, q))) => {
-                let k = p.ease.apply((frame - a) as f32 / (b - a) as f32);
-                let mix = |u: f32, v: f32| u + (v - u) * k;
+                let k = (frame - a) as f32 / (b - a) as f32;
+                let eased = p.ease.apply(k);
+                let prev = t.keys.range(..a).next_back();
+                let next = t.keys.range(b + 1..).next();
+                let mix = |get: fn(&Pose) -> f32| {
+                    let (u, v) = (get(p), get(q));
+                    if p.ease == Ease::Smooth {
+                        spline(prev.map(|(f, o)| (*f, get(o))), (a, u), (b, v), next.map(|(f, o)| (*f, get(o))), k)
+                    } else {
+                        u + (v - u) * eased
+                    }
+                };
+                // Overshooting eases may leave the allowed range for a frame.
                 Pose {
-                    x: mix(p.x, q.x),
-                    y: mix(p.y, q.y),
-                    rotate: mix(p.rotate, q.rotate),
-                    scale_x: mix(p.scale_x, q.scale_x),
-                    scale_y: mix(p.scale_y, q.scale_y),
-                    opacity: mix(p.opacity, q.opacity),
-                    bend: mix(p.bend, q.bend),
+                    x: mix(|o| o.x),
+                    y: mix(|o| o.y),
+                    rotate: mix(|o| o.rotate),
+                    scale_x: mix(|o| o.scale_x),
+                    scale_y: mix(|o| o.scale_y),
+                    opacity: mix(|o| o.opacity),
+                    bend: mix(|o| o.bend),
                     ease: p.ease,
                 }
+                .clamped()
             }
         }
     }
@@ -188,7 +265,21 @@ impl Anim {
             (None, None) => flat,
             (Some((_, w)), None) | (None, Some((_, w))) => *w,
             (Some((&a, p)), Some((&b, q))) => {
-                let k = Ease::InOut.apply((frame - a) as f32 / (b - a) as f32);
+                // A warp follows the easing of the pose key on the same frame.
+                let ease = t.keys.get(&a).map_or(Ease::InOut, |o| o.ease);
+                let k = (frame - a) as f32 / (b - a) as f32;
+                if ease == Ease::Smooth {
+                    let prev = t.warps.range(..a).next_back();
+                    let next = t.warps.range(b + 1..).next();
+                    let one = |u: f32, v: f32, o: Option<(u32, f32)>, n: Option<(u32, f32)>| spline(o, (a, u), (b, v), n, k);
+                    return std::array::from_fn(|i| {
+                        (
+                            one(p[i].0, q[i].0, prev.map(|(f, w)| (*f, w[i].0)), next.map(|(f, w)| (*f, w[i].0))),
+                            one(p[i].1, q[i].1, prev.map(|(f, w)| (*f, w[i].1)), next.map(|(f, w)| (*f, w[i].1))),
+                        )
+                    });
+                }
+                let k = ease.apply(k);
                 std::array::from_fn(|i| (p[i].0 + (q[i].0 - p[i].0) * k, p[i].1 + (q[i].1 - p[i].1) * k))
             }
         }
@@ -206,6 +297,17 @@ impl Anim {
         }
         true
     }
+}
+
+/// Catmull-Rom between the keys `a` and `b` (frame, value), with the speed at
+/// each end taken from the key beyond it, so motion does not halt on a key.
+fn spline(before: Option<(u32, f32)>, a: (u32, f32), b: (u32, f32), after: Option<(u32, f32)>, k: f32) -> f32 {
+    let span = (b.0 - a.0) as f32;
+    let speed = |p: (u32, f32), q: (u32, f32)| (q.1 - p.1) / (q.0 - p.0) as f32 * span;
+    let m0 = before.map_or(b.1 - a.1, |o| speed(o, b));
+    let m1 = after.map_or(b.1 - a.1, |n| speed(a, n));
+    let (k2, k3) = (k * k, k * k * k);
+    (2.0 * k3 - 3.0 * k2 + 1.0) * a.1 + (k3 - 2.0 * k2 + k) * m0 + (-2.0 * k3 + 3.0 * k2) * b.1 + (k3 - k2) * m1
 }
 
 /// Middle of the painted pixels, or of the canvas for an empty layer.
@@ -498,6 +600,26 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn eases_start_and_end_on_the_keys_and_smooth_does_not_stop() {
+        for e in super::Ease::ALL {
+            if e != super::Ease::Hold {
+                assert!(e.apply(0.0).abs() < 1e-3 && (e.apply(1.0) - 1.0).abs() < 1e-3, "{}", e.name());
+            }
+            assert_eq!(super::Ease::from_name(e.name()), Some(e));
+        }
+        assert!(super::Ease::Overshoot.apply(0.7) > 1.0 && super::Ease::Anticipate.apply(0.3) < 0.0);
+        let mut anim = super::Anim::default();
+        let t = anim.tracks.entry(1).or_default();
+        for (f, x) in [(0, 0.0), (10, 10.0), (20, 20.0)] {
+            t.keys.insert(f, super::Pose { x, ease: super::Ease::Smooth, ..super::Pose::default() });
+        }
+        // An even path stays even straight through the middle key.
+        for f in 0..=20 {
+            assert!((anim.pose(1, f).x - f as f32).abs() < 1e-3, "{f}");
+        }
+    }
+
     use super::*;
 
     fn dot() -> Drawing {

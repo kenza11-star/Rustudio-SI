@@ -11,6 +11,7 @@ pub mod access;
 pub mod anim;
 pub mod gif;
 pub mod lettering;
+pub mod palette;
 pub mod mp4;
 pub mod api;
 pub mod b64;

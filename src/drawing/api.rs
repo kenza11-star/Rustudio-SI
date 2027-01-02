@@ -7,6 +7,7 @@
 
 use serde_json::{json, Value as J};
 
+use super::palette;
 use super::blend::Blend;
 use super::brush::{self, Brush, Kind, SPoint, Tip};
 use super::color::Rgba;
@@ -1118,7 +1119,7 @@ fn set_key(st: &mut Studio, a: &J) -> R<()> {
     p.opacity = num(a, "opacity").unwrap_or(p.opacity);
     p.bend = num(a, "bend").unwrap_or(p.bend);
     if let Some(e) = string(a, "ease") {
-        p.ease = Ease::from_name(e).ok_or("ease is linear, ease_in, ease_out, ease_in_out or hold.")?;
+        p.ease = Ease::from_name(e).ok_or("ease is linear, ease_in, ease_out, ease_in_out, hold, smooth, strong_in, strong_out, strong_in_out, anticipate, overshoot, elastic or bounce.")?;
     }
     st.doc.anim.tracks.entry(id).or_default().keys.insert(frame, p.clamped());
     Ok(())
@@ -1514,7 +1515,26 @@ fn color_tool(st: &mut Studio, a: &J) -> R<Vec<J>> {
             st.palette.retain(|p| *p != c);
         }
         "palette" | "palette_list" => {}
-        other => return Err(format!("Unknown color action \"{other}\". Use set, get, swap, pick, palette_add or palette_remove.")),
+        "ramp" => {
+            let steps = match string(a, "material") {
+                Some(m) => palette::ramp(m).ok_or_else(|| format!("Unknown material \"{m}\". Use one of {}, or give \"color\" instead.", palette::names().join(", ")))?,
+                None => palette::ramp_from(color_arg(a, "color")?.ok_or_else(|| format!("ramp needs \"material\" ({}) or a base \"color\".", palette::names().join(", ")))?),
+            };
+            if boolean(a, "add") == Some(true) {
+                for (_, c) in &steps {
+                    st.add_swatch(*c);
+                }
+            }
+            let colors: Vec<J> = steps.iter().map(|(role, c)| json!({"role": role, "color": c.to_hex()})).collect();
+            return Ok(text(json!({"ok": true, "ramp": colors, "materials": palette::names()})));
+        }
+        "guide" => {
+            let parts: Vec<&str> = palette::PARTS.iter().map(|(n, _)| *n).collect();
+            let part = string(a, "part").unwrap_or("skin");
+            let guide = palette::guide(part).ok_or_else(|| format!("Unknown part \"{part}\". Use {}.", parts.join(", ")))?;
+            return Ok(text(json!({"ok": true, "part": part, "guide": guide, "parts": parts})));
+        }
+        other => return Err(format!("Unknown color action \"{other}\". Use set, get, swap, pick, ramp, guide, palette_add or palette_remove.")),
     }
     Ok(text(json!({"ok": true, "color": st.color.to_hex(), "secondary": st.color2.to_hex(), "palette": st.palette.iter().map(|c| c.to_hex()).collect::<Vec<_>>()})))
 }
@@ -2232,6 +2252,17 @@ mod tests {
     // ── reference workflow ───────────────────────────────────────────────────
 
     /// 64 x 48: blue background, a red disc in the middle.
+    #[test]
+    fn color_ramps_and_painting_guides() {
+        let mut s = Studio::default();
+        let v = run(&mut s, "draw_color", json!({"action": "ramp", "material": "skin_fair", "add": true}));
+        assert!(v["ramp"].as_array().is_some_and(|r| r.iter().any(|c| c["role"] == "base" && c["color"] == "#f3c6ad")));
+        assert!(s.palette.iter().any(|c| c.to_hex() == "#f3c6ad"));
+        assert!(run(&mut s, "draw_color", json!({"action": "ramp", "color": "#336699"}))["ramp"].as_array().is_some_and(|r| r.len() == 6));
+        assert!(run(&mut s, "draw_color", json!({"action": "guide", "part": "eyes"}))["guide"].as_str().is_some_and(|g| g.contains("catchlight")));
+        assert!(fails(&mut s, "draw_color", json!({"action": "ramp", "material": "no"})).contains("skin_tan"));
+    }
+
     #[test]
     fn study_views_flip_posterize_and_trace() {
         let mut px = vec![255u8, 0, 0, 255, 0, 0, 255, 255];
