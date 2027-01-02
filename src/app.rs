@@ -1105,7 +1105,6 @@ impl RustudioApp {
             // The drawing is kept on disk too; it comes back lazily with the first draw_* call or screen.
             #[cfg(not(target_arch = "wasm32"))]
             ed.drawing.enable_autosave(&crate::drawing::Studio::default_dir());
-            #[cfg(not(target_arch = "wasm32"))]
         }
         if !ed.harness.run.no_ui && (forced || (!open_local && !demo && plain && std::env::var_os("RUSTUDIO_NO_START_PAGE").is_none())) {
             ed.show_start_page();
