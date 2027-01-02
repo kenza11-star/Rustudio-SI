@@ -140,10 +140,30 @@ jobs:
       - name: Build the APK
         run: |
           export ANDROID_VERSION_NAME_SUFFIX="-concat.${GITHUB_RUN_NUMBER}"
+          export ANDROID_VERSION_CODE=$((1300000 + GITHUB_RUN_NUMBER))
           python3 tools/android/concat/assemble.py concat stage
           cd concat/android-native
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease -Pabis=arm64-v8a
+      # The same key every build, so a new APK installs over the last one.
+      - name: Sign with the repository's key
+        env:
+          SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::warning::No signing secrets: this APK has a one-off key and will not install over another build."
+            exit 0
+          fi
+          keystore="$RUNNER_TEMP/rustudio.keystore"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$SIGNING_KEY" | tr -d '[:space:]' | base64 --decode > "$keystore"
+          tools=$(ls -1d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" sign --ks "$keystore" --ks-pass env:KS_PASS --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASS concat/android-native/app/build/outputs/apk/release/app-release.apk
       - name: Verify APK contents and signature
         run: |
           mkdir -p out
