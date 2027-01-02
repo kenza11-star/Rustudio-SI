@@ -59,5 +59,7 @@ blockers.
 
 ## Motion X
 
-A third workspace, `motion_x` (tools `motion_*`), for editing video projects. See MOTIONX.md.
-The person switches to it from the launcher, like the others.
+A third workspace, `motion_x`, for editing video. In the Android app it opens the Concat
+editor (`tools/android/concat/`); agents drive it with the `motion_concat` tool, which sends
+one Concat API request. Desktop builds have no video editor. The person switches to it from
+the launcher, like the others.

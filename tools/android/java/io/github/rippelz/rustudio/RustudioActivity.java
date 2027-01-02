@@ -1844,6 +1844,29 @@ public class RustudioActivity extends NativeActivity {
         return Mp4Writer.encode(framesDir, outPath, fps);
     }
 
+    /** Concat's classes are only in the Gradle build, so they are looked up by name. */
+    public boolean openConcat() {
+        try {
+            Class<?> editor = Class.forName("app.concat.editor.MainActivity");
+            runOnUiThread(() -> startActivity(new Intent(this, editor)));
+            return true;
+        } catch (ClassNotFoundException e) {
+            Log.w(TAG, "this build has no video editor", e);
+            return false;
+        }
+    }
+
+    public byte[] concatCall(byte[] request) {
+        try {
+            return (byte[]) Class.forName("app.concat.editor.RustudioBridge")
+                    .getMethod("call", android.content.Context.class, byte[].class)
+                    .invoke(null, getApplicationContext(), request);
+        } catch (Exception e) {
+            Log.w(TAG, "concatCall failed", e);
+            return null;
+        }
+    }
+
     public boolean shareText(String title, String text) {
         runOnUiThread(() -> {
             try {

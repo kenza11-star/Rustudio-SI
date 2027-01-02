@@ -96,9 +96,10 @@ See the [copyright notices](assets/fallback/NOTICE.txt),
 
 ## Motion X
 
-Based on AbsentMotion by the AbsentMotion authors, https://github.com/Comett1225/AbsentMotion
-(Apache License 2.0): effect definitions, shape templates and the scene format. The licence
-and NOTICE are in `assets/motion/`.
+The video editor is [Concat](https://github.com/jub0t/Concat) by Jareer Abdullah and its
+contributors, AGPL-3.0-or-later. It is fetched at a pinned commit when the Android app is
+built (`tools/android/concat/`), and its own notices (`THIRD_PARTY_NOTICES.md`) apply to it.
+The Concat name and logo belong to its author.
 
 ## ibisPaint `.ipv` import
 

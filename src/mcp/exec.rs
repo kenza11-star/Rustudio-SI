@@ -148,8 +148,8 @@ impl Editor {
                 crate::drawing::api::call(&mut self.drawing, "draw_stroke", &a).map(|content| ToolResult { content, is_error: false }.into())
             }
             t if t.starts_with("draw_") => crate::drawing::api::call(&mut self.drawing, t, a).map(|content| ToolResult { content, is_error: false }.into()),
-            // Motion X: the motion_* tools run on the editor's Motion Studio (src/motion/api.rs).
-            t if t.starts_with("motion_") => crate::motion::api::call(&mut self.motion, t, a).map(|content| ToolResult { content, is_error: false }.into()),
+            // Motion X: requests go to the Concat engine inside the Android app.
+            "motion_concat" => concat_request(a).map(|j| ToolResult::json(&j).into()),
             _ => Err(format!("Unknown tool {tool}")),
         };
         r.unwrap_or_else(|e| Step::Done(ToolResult::error(e)))
@@ -2407,5 +2407,20 @@ mod tests {
             serde_json::from_str(err_res.content[0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(err_body["ok"], false);
         assert_eq!(err_body["error"]["line"], 2);
+    }
+}
+
+/// One request to the Concat engine. It answers `{result}` or `{error}`.
+fn concat_request(a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let request = a.get("request").filter(|r| r.is_object()).ok_or("request must be an object with a \"method\".")?;
+    #[cfg(target_os = "android")]
+    {
+        let reply = rustudio_core::android_ffi::concat_call(&request.to_string())?;
+        serde_json::from_str(&reply).map_err(|e| format!("Concat's reply did not read: {e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = request;
+        Err("The Concat video editor is part of the Android app only.".into())
     }
 }

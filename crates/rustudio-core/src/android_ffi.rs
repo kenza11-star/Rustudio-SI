@@ -580,6 +580,47 @@ pub fn encode_mp4(frames_dir: &str, out: &str, fps: u32) -> Result<(), String> {
     }
 }
 
+/// Opens the Concat video editor on top of the editor.
+pub fn open_concat() -> bool {
+    call_bool("openConcat")
+}
+
+/// One request to the Concat engine, as its JSON API spells it.
+pub fn concat_call(request: &str) -> Result<String, String> {
+    with_activity(|env, act, cls| unsafe {
+        let (Some(get_mid), Some(call)) = ((**env).GetMethodID, (**env).CallObjectMethod) else {
+            return None;
+        };
+        let mid = get_mid(env, cls, c"concatCall".as_ptr(), c"([B)[B".as_ptr());
+        if mid.is_null() || clear_exc(env) {
+            return None;
+        }
+        // Bytes, not jstring: titles may hold emoji, which JNI strings spell differently.
+        let (Some(new), Some(set), Some(len), Some(get)) =
+            ((**env).NewByteArray, (**env).SetByteArrayRegion, (**env).GetArrayLength, (**env).GetByteArrayRegion)
+        else {
+            return None;
+        };
+        let bytes = new(env, request.len() as jint);
+        if bytes.is_null() || clear_exc(env) {
+            return None;
+        }
+        set(env, bytes, 0, request.len() as jint, request.as_ptr().cast());
+        let reply = call(env, act, mid, bytes);
+        delete_local_ref(env, bytes);
+        if clear_exc(env) || reply.is_null() {
+            return None;
+        }
+        let n = len(env, reply);
+        let mut out = vec![0u8; n as usize];
+        get(env, reply, 0, n, out.as_mut_ptr().cast());
+        delete_local_ref(env, reply);
+        String::from_utf8(out).ok()
+    })
+    .flatten()
+    .ok_or_else(|| "The Concat engine could not be reached. This needs the APK that includes Concat.".into())
+}
+
 pub fn open_url(url: &str) {
     call_void_str("openUrl", url);
 }

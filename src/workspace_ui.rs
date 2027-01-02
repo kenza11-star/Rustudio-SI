@@ -77,7 +77,6 @@ impl Editor {
         let launcher = self.workspaces.launcher_open();
         let drawing = self.workspaces.shows_drawing();
         let motion = self.workspaces.shows_motion();
-        self.motion.autosave_tick(now);
         if !launcher && !drawing && !motion {
             return false;
         }
@@ -89,15 +88,7 @@ impl Editor {
         if launcher {
             launcher_screen(ui, &link, notice.as_deref(), active, &mut act);
         } else if motion {
-            let out = crate::motion::ui::show(&mut self.motion, ui, &link, notice.as_deref());
-            if std::mem::take(&mut self.motion.ui.want_media_pick) {
-                self.pick_motion_media();
-            }
-            if out.back {
-                act = Some(Act::Launcher);
-            } else if out.activity {
-                act = Some(Act::Activity);
-            }
+            motion_screen(ui, notice.as_deref(), &mut act);
         } else {
             let out = crate::drawing::ui::show(&mut self.drawing, ui, &link, notice.as_deref());
             if std::mem::take(&mut self.drawing.ui.want_reference_pick) {
@@ -120,6 +111,9 @@ impl Editor {
                 Act::Open(ws) => {
                     if self.switch_workspace(ws).is_ok() {
                         self.workspaces.close_launcher();
+                        if ws == Workspace::MotionX {
+                            open_concat();
+                        }
                     }
                 }
                 Act::Activity => self.mcp.open_activity_panel(),
@@ -133,77 +127,6 @@ impl Editor {
 }
 
 impl Editor {
-    /// Motion X > Add media: asks for an image, video or audio file.
-    fn pick_motion_media(&mut self) {
-        if self.harness.selftest.is_some() {
-            return;
-        }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Media", &crate::motion::media::EXTENSIONS);
-        self.dialogs.start(Purpose::MotionMedia, d, Kind::PickFile);
-    }
-
-    /// The media file chosen for Motion X. Only that file is opened up to the MCP
-    /// file tools for this session.
-    pub fn load_motion_media(&mut self, path: std::path::PathBuf) {
-        let real = std::fs::canonicalize(&path).unwrap_or(path);
-        if !self.motion.grants.contains(&real) {
-            self.motion.grants.push(real.clone());
-        }
-        let args = serde_json::json!({"action": "import", "path": real.to_string_lossy()});
-        match crate::motion::api::call(&mut self.motion, "motion_media", &args) {
-            Ok(_) => self.motion.ui.say("Media imported".to_string()),
-            Err(e) => self.motion.ui.say(e),
-        }
-    }
-
-    /// Drawing Studio > File > Load reference: asks for the picture to redraw.
-    fn pick_drawing_reference(&mut self) {
-        if self.harness.selftest.is_some() {
-            return;
-        }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]);
-        self.dialogs.start(Purpose::DrawReference, d, Kind::PickFile);
-    }
-
-    /// Drawing Studio > File > Open file: a project, a picture or an ibisPaint .ipv.
-    fn pick_drawing_file(&mut self) {
-        if self.harness.selftest.is_some() {
-            return;
-        }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Drawing", &["rsd", "png", "jpg", "jpeg", "ipv", "psd"]);
-        self.dialogs.start(Purpose::DrawOpen, d, Kind::PickFile);
-    }
-
-    /// The file chosen to open. Like the reference, only that one file is opened
-    /// up to the MCP file tools for this session.
-    pub fn load_drawing_file(&mut self, path: std::path::PathBuf) {
-        let real = std::fs::canonicalize(&path).unwrap_or(path);
-        if !self.drawing.grants.contains(&real) {
-            self.drawing.grants.push(real.clone());
-        }
-        crate::drawing::ui::open_file(&mut self.drawing, &real.to_string_lossy());
-    }
-
-    /// The picture chosen as the reference (src/file_dialog.rs). Only that one file is
-    /// opened up to the MCP file tools for this session, not its folder.
-    pub fn load_drawing_reference(&mut self, path: std::path::PathBuf) {
-        let real = std::fs::canonicalize(&path).unwrap_or(path);
-        if !self.drawing.grants.contains(&real) {
-            self.drawing.grants.push(real.clone());
-        }
-        let args = serde_json::json!({"action": "reference_set", "path": real.to_string_lossy()});
-        match crate::drawing::api::call(&mut self.drawing, "draw_canvas", &args) {
-            Ok(_) => {
-                let name = self.drawing.reference.as_ref().map(|r| r.name.clone()).unwrap_or_default();
-                self.drawing.ui.ref_overlay = true;
-                self.drawing.ui.say(format!("Reference: {name}"));
-            }
-            Err(e) => self.drawing.ui.say(e),
-        }
-    }
 }
 
 // ── The launcher ─────────────────────────────────────────────────────────────
@@ -365,7 +288,7 @@ fn workspace_card(ui: &mut egui::Ui, rect: Rect, ws: Workspace, is_active: bool)
     let (icon, subtitle, features) = match ws {
         Workspace::RobloxStudio => ("cube", "Build and test experiences", "3D editor · Luau · Play test"),
         Workspace::DrawingStudio => ("palette", "Draw, paint and edit", "Canvas · Brushes · Layers"),
-        Workspace::MotionX => ("movie", "Edit motion and video", "Timeline · Keyframes · Effects"),
+        Workspace::MotionX => ("movie", "Edit video with Concat", "Timeline · Keyframes · Effects"),
     };
     let p = ui.painter().clone();
     let cr = CornerRadius::same(14);
@@ -421,6 +344,42 @@ fn workspace_card(ui: &mut egui::Ui, rect: Rect, ws: Workspace, is_active: bool)
 
     let primary = is_active;
     big_button(ui, btn, egui::Id::new(("ws_open", ws.id())), "Open Workspace", primary)
+}
+
+/// Opens the Concat video editor that ships in the Android app.
+fn open_concat() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        rustudio_core::android_ffi::open_concat()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// What stands behind the Concat screen while Motion X is the active workspace.
+fn motion_screen(ui: &mut egui::Ui, notice: Option<&str>, act: &mut Option<Act>) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(48.0);
+        ui.heading("Motion X");
+        ui.label("Video editing with Concat (AGPL-3.0, by Jareer Abdullah).");
+        if let Some(n) = notice {
+            ui.label(n);
+        }
+        ui.add_space(16.0);
+        if cfg!(target_os = "android") {
+            if ui.button("Open video editor").clicked() {
+                open_concat();
+            }
+        } else {
+            ui.label("The video editor is part of the Android app only.");
+        }
+        ui.add_space(8.0);
+        if ui.button("Back to workspaces").clicked() {
+            *act = Some(Act::Launcher);
+        }
+    });
 }
 
 // ── Small pieces ─────────────────────────────────────────────────────────────
